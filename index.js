@@ -1043,7 +1043,10 @@ if (!JWT_SECRET) {
 // the Alluvi main site, any host listed in CORS_ORIGIN (comma separated), and
 // localhost outside production. Requests with no Origin (server-to-server,
 // webhooks) are unaffected.
-const corsExtraHosts = env('CORS_ORIGIN', '')
+// STOREFRONT_CORS_HOSTS is read only by this service and tracking-service, so
+// storefronts without their own domain yet (e.g. *.vercel.app) can be allowed
+// while the shared CORS_ORIGIN stays '*' for the other services.
+const corsExtraHosts = [env('CORS_ORIGIN', ''), env('STOREFRONT_CORS_HOSTS', '')].join(',')
   .split(',')
   .map((h) => h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, ''))
   .filter((h) => h && h !== '*')
@@ -1183,6 +1186,9 @@ const domainMiddleware = createDomainMiddleware({
     const [rows] = await pool.execute('SELECT id, status FROM domains WHERE domain_name = ?', [name])
     return rows[0] || null
   },
+  // Fallback storefront for requests whose Origin/Referer isn't in `domains`
+  // (localhost testing, server-to-server calls). Must be an existing domain_name.
+  defaultDomainName: env('DEFAULT_DOMAIN_NAME', 'alluvi.store'),
 })
 app.use(domainMiddleware)
 

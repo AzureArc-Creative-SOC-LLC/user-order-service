@@ -55,6 +55,11 @@ function createDomainMiddleware({ lookupDomain, defaultDomainName = DEFAULT_DOMA
           const def = await resolve(defaultDomainName);
           defaultId = def ? def.id : null;
         }
+        if (defaultId == null) {
+          console.warn(
+            `[domainMiddleware] unresolved host "${candidate}" and default domain "${defaultDomainName}" is not in domains - req.domainId is null (set DEFAULT_DOMAIN_NAME)`
+          );
+        }
         req.domain = defaultDomainName;
         req.domainId = defaultId;
       }
