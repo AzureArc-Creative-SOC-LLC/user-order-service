@@ -47,7 +47,7 @@ instructions/reminders and status updates. Storefronts must not send their own.
 - **Identify your storefront when calling from a server.** The backend picks the brand
   (sender, template, links) from the browser's `Origin` header. Calls made from your own
   server (Next.js API routes, rewrites/proxies, an Express server) may not carry it, and
-  then the email falls back to Alluvi branding. In that case send `storeDomain` with your
+  then **no email is sent**. In that case send `storeDomain` with your
   live domain in the body of `POST /api/user-orders` and `POST /api/auth/forgot-password`:
 
   ```json
@@ -56,9 +56,9 @@ instructions/reminders and status updates. Storefronts must not send their own.
 
   `brand` (e.g. `"peptiq"`) works too. Calls made directly from the browser don't need it.
 - **New deployment URL?** A storefront on a temporary host (e.g. `*.vercel.app`) is blocked
-  by CORS until the backend team adds the host to `STOREFRONT_CORS_HOSTS` (see below). Emails
-  from such a host are sent as Alluvi, with links to `alluvi.store`, until the storefront
-  moves to its own domain.
+  by CORS until the backend team adds the host to `STOREFRONT_CORS_HOSTS` (see below). Such a
+  host isn't a known storefront, so **no emails are sent** for it until the storefront moves
+  to its own domain (or sends `storeDomain`/`brand`, see above).
 - **Reset link:** the password-reset email links to `https://<your domain>/reset-password?token=…`.
   Your site must have that page and call `POST /api/auth/reset-password` with the token.
 
@@ -69,7 +69,6 @@ instructions/reminders and status updates. Storefronts must not send their own.
 Browser requests are allowed only from:
 
 - active storefront domains in the `domains` table (`status = 'active'`, cached 60 s)
-- the Alluvi sites (`*.alluvi.org`, `*.alluvi.store`, `*.alluvi.com`)
 - hosts listed in `CORS_ORIGIN` or `STOREFRONT_CORS_HOSTS` (comma separated, bare hosts)
 - `localhost` / `127.0.0.1` when `NODE_ENV` is not `production`
 
@@ -86,8 +85,9 @@ STOREFRONT_CORS_HOSTS=jupyter-labs-ecommerce.vercel.app,luxen-ecommerce.vercel.a
 Only this service and `tracking-service` read `STOREFRONT_CORS_HOSTS`. Remove a host once
 its storefront moves to its real domain.
 
-Requests from an origin that isn't in `domains` (Vercel, localhost) are attributed to
-`DEFAULT_DOMAIN_NAME` (default `alluvi.store`) for `domain_id` and email branding.
+Requests from an origin that isn't in `domains` (Vercel, localhost, server-to-server) get
+no storefront: `domain_id` is `NULL` and no customer email is sent. `DEFAULT_DOMAIN_NAME`
+can name an existing domain to use instead; it is unset by default.
 
 
 ---
@@ -248,8 +248,8 @@ are accepted:
 
 - **Matched storefront:** sent from `<Brand> <orders@<domain>>`; the link is
   `https://<domain>/reset-password?token=…`.
-- **No match** (Vercel, localhost, unknown origin): falls back to Alluvi, sent from
-  `orders@alluvi.store` with the link on `https://alluvi.store/reset-password?token=…`.
+- **No match** (Vercel, localhost, unknown origin): no email is sent; the response is
+  the same `200` and the log shows `[forgot-password] no storefront matched; no email sent`.
 
 The sender domain must be listed in a `TURBOSMTP_{n}_DOMAINS` account (or
 `TURBOSMTP_FALLBACK_ACCOUNT` set) and verified there. Otherwise no email is sent and the
@@ -583,12 +583,11 @@ Notes on field aliasing (the code accepts either name):
      `shipping` and `tax` are taken from the body if sent; otherwise shipping is
      `total − subtotal + discount` and tax is 0.
    - Skipped (`skipped: 'no-items'`) when the order has no items.
-2. **Generic Alluvi** — only when no storefront matches; sent from `EMAIL_FROM_EMAIL`
-   (default `info@alluvi.org`). Not sent if a storefront matched but its branded send
-   failed, so a storefront's customer never receives an Alluvi-branded email.
+2. **No storefront matched** — no confirmation email is sent (`skipped: 'no-brand-match'`).
+   The same applies to every other customer email (payment, reminders, status, affiliate,
+   newsletter): an email is only ever sent as the storefront the request or order belongs to.
 
-Log lines: `[user-orders] branded order email` and
-`[user-orders] order confirmation email result`.
+Log line: `[user-orders] branded order email`.
 
 ---
 
@@ -964,12 +963,12 @@ here). **Restricted to the AabanPay test-product flow only.**
 
 **Response `200`** (approved):
 ```json
-{ "ok": true, "status": "APPROVED", "transactionId": "txn_123", "descriptor": "ALLUVI*ORDER" }
+{ "ok": true, "status": "APPROVED", "transactionId": "txn_123", "descriptor": "STORE*ORDER" }
 ```
 
 **Response `200`** (3DS challenge required):
 ```json
-{ "ok": true, "status": "3DS", "transactionId": "txn_123", "descriptor": "ALLUVI*ORDER", "threeDsUrl": "https://..." }
+{ "ok": true, "status": "3DS", "transactionId": "txn_123", "descriptor": "STORE*ORDER", "threeDsUrl": "https://..." }
 ```
 
 **Response `400`** (declined):
@@ -1129,7 +1128,7 @@ Warning: **Not real authentication** — gated only by a hardcoded shared passwo
 against the request body. Do not expose this route to end users; it's internal admin
 tooling reused as-is from the original codebase.
 
-**Request:** `{ "id": 1, "password": "Alluvi@admin@1512" }`
+**Request:** `{ "id": 1, "password": "<admin password>" }`
 
 **Response `200`:** `{ "success": true }`
 
@@ -1182,7 +1181,7 @@ is designed to never surface an error to the caller.
   "platform": "Win32",
   "vendor": "Google Inc.",
   "referrer": "https://google.com",
-  "pageUrl": "https://alluvi.store/checkout",
+  "pageUrl": "https://peptiqlabs.io/checkout",
   "webdriver": false
 }
 ```
@@ -1228,7 +1227,7 @@ the user explicitly provides — it will not list or reveal seal numbers).
 **Response `200`:**
 ```json
 {
-  "reply": "Yes, seal number 12345678 is a genuine Alluvi product...",
+  "reply": "Yes, seal number 12345678 is a genuine Peptiq product...",
   "sources": [
     { "id": "anti-counterfeit", "title": "Anti-Counterfeit & Seal Verification" }
   ],
@@ -1256,7 +1255,7 @@ Static list of example prompts for the chat widget — no auth, no params.
     "What research exists on BPC-157?",
     "Tell me about the Glow product",
     "How should peptides be stored for research?",
-    "What products does Alluvi have in stock?"
+    "What products does Peptiq have in stock?"
   ]
 }
 ```
@@ -1343,9 +1342,9 @@ CORS-avoidance proxy so the frontend can call the third-party "Fengyu" visitor-v
 ```json
 {
   "userAgent": "Mozilla/5.0...",
-  "visitUrl": "https://alluvi.store/checkout",
+  "visitUrl": "https://peptiqlabs.io/checkout",
   "clientLanguage": "en-GB",
-  "referer": "https://alluvi.store/",
+  "referer": "https://peptiqlabs.io/",
   "timestamp": 1735000000000
 }
 ```

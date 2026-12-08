@@ -45,7 +45,7 @@ types.setTypeParser(20, (v) => (v === null ? null : Number(v)))
 // --- Per-table ON CONFLICT targets ------------------------------------------
 // Each table that the service upserts into (ON DUPLICATE KEY UPDATE) maps to the
 // unique/primary key the upsert is designed to collide on. Derived from the
-// Alluvi schema. Lower-cased table name -> conflict target SQL.
+// Store schema. Lower-cased table name -> conflict target SQL.
 const CONFLICT_TARGETS = {
   products: '(id)',
   promo_codes: '(code)',

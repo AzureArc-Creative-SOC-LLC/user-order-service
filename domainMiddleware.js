@@ -9,25 +9,25 @@
 // the real brand domain in this deployment - Origin/Referer are what matter.
 //
 // Never rejects a request. Anything that can't be resolved (no header, an
-// unknown host, an inactive domain) falls back to the default domain so
+// unknown host, an inactive domain) gets the optional default domain, or no
+// domain at all (req.domain = null, req.domainId = null) when none is set, so
 // server-to-server calls, webhooks, and health checks keep working.
 
 function bareHost(value) {
   if (!value) return null;
   try {
     const url = value.includes('://') ? new URL(value) : new URL(`https://${value}`);
-    return url.hostname.replace(/^www\./, '').toLowerCase();
+    return url.hostname.replace(/^www./, '').toLowerCase();
   } catch {
     return null;
   }
 }
 
-const DEFAULT_DOMAIN_NAME = 'alluvi.store';
 const CACHE_TTL_MS = 60_000;
 
-function createDomainMiddleware({ lookupDomain, defaultDomainName = DEFAULT_DOMAIN_NAME }) {
+function createDomainMiddleware({ lookupDomain, defaultDomainName = '' }) {
   const cache = new Map(); // domain_name -> { id, status, cachedAt }
-  let defaultId = null;
+  let defaultId; // undefined until looked up; null if the default isn't in domains
 
   async function resolve(name) {
     const hit = cache.get(name);
@@ -50,22 +50,23 @@ function createDomainMiddleware({ lookupDomain, defaultDomainName = DEFAULT_DOMA
       if (record && record.status === 'active') {
         req.domain = candidate;
         req.domainId = record.id;
-      } else {
-        if (defaultId == null) {
+      } else if (defaultDomainName) {
+        if (defaultId === undefined) {
           const def = await resolve(defaultDomainName);
           defaultId = def ? def.id : null;
-        }
-        if (defaultId == null) {
-          console.warn(
-            `[domainMiddleware] unresolved host "${candidate}" and default domain "${defaultDomainName}" is not in domains - req.domainId is null (set DEFAULT_DOMAIN_NAME)`
-          );
+          if (defaultId == null) {
+            console.warn(`[domainMiddleware] default domain "${defaultDomainName}" is not in domains - req.domainId is null`);
+          }
         }
         req.domain = defaultDomainName;
         req.domainId = defaultId;
+      } else {
+        req.domain = null;
+        req.domainId = null;
       }
     } catch (err) {
-      console.error('[domainMiddleware] resolution failed, falling back to default:', err.message);
-      req.domain = defaultDomainName;
+      console.error('[domainMiddleware] resolution failed:', err.message);
+      req.domain = defaultDomainName || null;
       req.domainId = req.domainId ?? null;
     }
     next();

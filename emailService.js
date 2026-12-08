@@ -3,31 +3,29 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { sendBrandedEmail, BRAND_THEMES } from './order-emails.js';
 
-// Brand theme for a storefront domain name; null for the main Alluvi site / unknown domains.
+// Brand theme for a storefront domain name; null for unknown domains.
 export const brandThemeForDomain = (domainName) =>
   BRAND_THEMES[String(domainName || '').trim().toLowerCase().replace(/^www./, '')] || null;
 
-// Rewrites every Alluvi reference (name, domains, support addresses) in a
-// rendered email to the storefront the order came from. Longest/most specific
-// patterns first so URLs and addresses are handled before the bare brand name.
+// Templates carry brand tokens instead of a brand name: {{BRAND}}, {{BRAND_UPPER}},
+// {{DOMAIN}} and {{SUPPORT_EMAIL}}. rebrand() fills them in for the storefront the
+// request came from. Without a storefront (e.g. the AI chat on an unknown site)
+// the tokens get neutral wording; emails are never sent without a storefront.
 export const rebrand = (str, theme) => {
-  if (!theme || str === undefined || str === null) return str;
-  const domain = theme.domain;
+  if (str === undefined || str === null) return str;
+  const brand = theme?.brand || 'the store';
+  const domain = theme?.domain || '';
   return String(str)
-    .replace(/(support|info|orders)@alluvi\.[a-z]+/gi, `orders@${domain}`)
-    .replace(/https?:\/\/(www\.)?alluvi\.[a-z]+/gi, `https://${domain}`)
-    .replace(/(www\.)?alluvi\.(org|store|com)/gi, domain)
-    .replace(/Alluvi usa/gi, theme.brand)
-    .replace(/ALLUVI/g, theme.brand.toUpperCase())
-    .replace(/alluvi/gi, theme.brand);
+    .replace(/\{\{SUPPORT_EMAIL\}\}/g, domain ? `orders@${domain}` : 'the store support team')
+    .replace(/https:\/\/\{\{DOMAIN\}\}/g, domain ? `https://${domain}` : '')
+    .replace(/\{\{DOMAIN\}\}/g, domain || 'the store website')
+    .replace(/\{\{BRAND_UPPER\}\}/g, brand.toUpperCase())
+    .replace(/\{\{BRAND\}\}/g, brand);
 };
 
-// Base URL for links built inside templates: the storefront's own domain for a
-// branded email, otherwise the configured Alluvi base.
-const publicBaseFor = (theme) =>
-  theme
-    ? `https://${theme.domain}`
-    : String(process.env.PUBLIC_BASE_URL || process.env.PUBLIC_API_BASE_URL || 'https://www.alluvi.org').replace(/\/$/, '');
+// Base URL for links built inside templates: the storefront's own domain (the
+// token is filled in by rebrand() when the email is sent).
+const publicBaseFor = (theme) => (theme ? `https://${theme.domain}` : 'https://{{DOMAIN}}');
 
 const env = (name, fallback = '') => {
   const v = process.env[name];
@@ -35,41 +33,6 @@ const env = (name, fallback = '') => {
   return String(v);
 };
 
-const ALLUVI_LOGO_CID = 'alluvilogo.png';
-
-const resolveAlluviLogoPath = () => {
-  try {
-    const __filename = fileURLToPath(import.meta.url);
-    const __dirname = path.dirname(__filename);
-    return path.join(__dirname, '..', '..', 'public', 'images', 'Alluvi-logo-2-white.png');
-  } catch {
-    return '';
-  }
-};
-
-const hasAlluviLogoFile = () => {
-  try {
-    const p = resolveAlluviLogoPath();
-    return !!p && fs.existsSync(p);
-  } catch {
-    return false;
-  }
-};
-
-const getAlluviLogoInlineAttachmentForNodemailer = () => {
-  try {
-    const filePath = resolveAlluviLogoPath();
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    return {
-      filename: 'alluvilogo.png',
-      path: filePath,
-      cid: ALLUVI_LOGO_CID,
-      contentType: 'image/png',
-    };
-  } catch {
-    return null;
-  }
-};
 
 const HAS_SUBSCRIPTION_PACKS = [
   {
@@ -119,7 +82,7 @@ const IBALTICX_PRODUCTS = [
   { description: 'Earbuds', price: 169.99 },
 ];
 
-// Product name mapping for IBALTICX (IVMS) - maps Alluvi product names to HAS subscription packs
+// Product name mapping for IBALTICX (IVMS) - maps product names to HAS subscription packs
 const IBALTICX_PRODUCT_NAME_MAP = [
   { needle: 'glow 70mg', pack: 'Track Essentials' },
   { needle: 'bpc-157 & tb-500 40mg', pack: 'VehicleCare' },
@@ -260,13 +223,9 @@ export const getEmailTemplate = (type, data) => {
   const baseStyle = '';
   let content = '';
 
-  // A storefront email never carries the Alluvi logo — it gets a text header
-  // (rebranded below) instead.
+  // Text header with the storefront's name (filled in by rebrand below).
   const brandTheme = data?.brandTheme || null;
-  const hasLogo = !brandTheme && hasAlluviLogoFile();
-  const headerLogoHtml = hasLogo
-    ? `<img src="cid:${ALLUVI_LOGO_CID}" alt="Alluvi" style="display:inline-block;height:52px;width:auto;" />`
-    : `<h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">ALLUVI</h1>`;
+  const headerLogoHtml = `<h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">{{BRAND_UPPER}}</h1>`;
 
   const safeText = (v, fallback = '') => {
     if (v === undefined || v === null) return fallback;
@@ -281,10 +240,10 @@ export const getEmailTemplate = (type, data) => {
       content = `
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
           <div style="background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); padding: 50px 40px; text-align: center;">
-            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">ALLUVI</h1>
+            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">{{BRAND_UPPER}}</h1>
           </div>
           <div style="padding: 50px 40px;">
-            <h2 style="font-size: 28px; font-weight: 700; color: #1a1a1a; margin: 0 0 25px 0; line-height: 1.3;">Thank you for your order request with Alluvi!</h2>
+            <h2 style="font-size: 28px; font-weight: 700; color: #1a1a1a; margin: 0 0 25px 0; line-height: 1.3;">Thank you for your order request with {{BRAND}}!</h2>
             
             <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 15px 0;">Hi ${safeText(data.customerName, 'Customer')},</p>
             
@@ -355,8 +314,8 @@ export const getEmailTemplate = (type, data) => {
             
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> 2024 Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">For any questions, please contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> 2024 {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">For any questions, please contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -428,13 +387,13 @@ export const getEmailTemplate = (type, data) => {
 
             <div style="text-align: center; margin: 22px 0 0; display: flex; flex-direction: column; gap: 12px; align-items: center;">
               <a href="${trackUrl}" style="display: inline-block; background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); color: #ffffff; text-decoration: none; padding: 14px 26px; border-radius: 10px; font-weight: 800; font-size: 16px;">Open Track Order</a>
-              <a href="https://alluvi.org/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Alluvi Support</a>
+              <a href="https://{{DOMAIN}}/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact {{BRAND}} Support</a>
             </div>
 
-            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">If you need help, you can message us on Live Chat from the official website <strong>Alluvi usa</strong>.</p>
+            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">If you need help, you can message us on Live Chat from the official website <strong>{{BRAND}}</strong>.</p>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
           </div>
         </div>
       `;
@@ -446,13 +405,13 @@ export const getEmailTemplate = (type, data) => {
       const orderNumber = String(data?.orderNumber || '').trim();
       const total = Number(data?.total || 0);
       const currency = String(data?.currency || 'GBP').trim() || 'GBP';
-      const trackUrl = String(data?.trackUrl || 'https://www.alluvi.org/track-order').trim();
-      const website = String(data?.website || 'https://www.alluvi.org').trim();
+      const trackUrl = String(data?.trackUrl || 'https://{{DOMAIN}}/track-order').trim();
+      const website = String(data?.website || 'https://{{DOMAIN}}').trim();
 
       content = `
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
           <div style="background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); padding: 50px 40px; text-align: center;">
-            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">ALLUVI</h1>
+            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">{{BRAND_UPPER}}</h1>
             <p style="font-size: 14px; color: rgba(255,255,255,0.9); margin: 8px 0 0 0;">Secure Card Payment</p>
           </div>
           <div style="padding: 50px 40px;">
@@ -480,10 +439,10 @@ export const getEmailTemplate = (type, data) => {
               <a href="${trackUrl}" style="display: inline-block; background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); color: #ffffff; text-decoration: none; padding: 14px 26px; border-radius: 10px; font-weight: 800; font-size: 16px;">Open Track Order</a>
             </div>
 
-            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">Need help? Use Live Chat on <a href="${website}" style="color:#FF8200; text-decoration:none; font-weight:800;">Alluvi usa</a> for assistance.</p>
+            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">Need help? Use Live Chat on <a href="${website}" style="color:#FF8200; text-decoration:none; font-weight:800;">{{BRAND}}</a> for assistance.</p>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
           </div>
         </div>
       `;
@@ -495,7 +454,7 @@ export const getEmailTemplate = (type, data) => {
       const orderNumber = String(data?.orderNumber || '').trim();
       const deliveryText = String(data?.deliveryText || '').trim();
       const deliveryDateLabel = String(data?.deliveryDateLabel || '').trim();
-      const trackUrl = String(data?.trackUrl || 'https://www.alluvi.org/track-order').trim();
+      const trackUrl = String(data?.trackUrl || 'https://{{DOMAIN}}/track-order').trim();
 
       content = `
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
@@ -525,7 +484,7 @@ export const getEmailTemplate = (type, data) => {
               ` : ''}
             </div>
 
-            <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 12px 0;">Your tracking number will be sent in the evening of the day its shipped out in a seperate email, you'll also find it on track-order page on the alluvi website.</p>
+            <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 12px 0;">Your tracking number will be sent in the evening of the day its shipped out in a seperate email, you'll also find it on track-order page on the {{BRAND}} website.</p>
 
             <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">You can also track your order in the Track Order page.</p>
 
@@ -533,16 +492,16 @@ export const getEmailTemplate = (type, data) => {
               <a href="${trackUrl}" style="display: inline-block; background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); color: #ffffff; text-decoration: none; padding: 14px 26px; border-radius: 10px; font-weight: 800; font-size: 16px;">Track your order</a>
             </div>
 
-            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">If you need help, you can message us on Live Chat from the official website <strong>Alluvi usa</strong>.</p>
+            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">If you need help, you can message us on Live Chat from the official website <strong>{{BRAND}}</strong>.</p>
 
             <div style="text-align: center; margin: 16px 0 0;">
-              <a href="https://alluvi.org/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Alluvi Support</a>
+              <a href="https://{{DOMAIN}}/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact {{BRAND}} Support</a>
             </div>
           </div>
 
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -553,7 +512,7 @@ export const getEmailTemplate = (type, data) => {
       const name = String(data?.customerName || '').trim() || 'there';
       const orderNumber = String(data?.orderNumber || '').trim();
       const reason = String(data?.reason || '').trim();
-      const trackUrl = String(data?.trackUrl || 'https://www.alluvi.org/track-order').trim();
+      const trackUrl = String(data?.trackUrl || 'https://{{DOMAIN}}/track-order').trim();
 
       content = `
         <div style="background: #f3f3f3; padding: 24px 14px;">
@@ -594,8 +553,8 @@ export const getEmailTemplate = (type, data) => {
             </div>
 
             <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 34px 24px; text-align: center;">
-              <p style="font-size: 11px; color: #aaa; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-              <p style="font-size: 11px; color: #aaa; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none; font-weight: 800;">Alluvi usa</a>.</p>
+              <p style="font-size: 11px; color: #aaa; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+              <p style="font-size: 11px; color: #aaa; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none; font-weight: 800;">{{BRAND}}</a>.</p>
             </div>
           </div>
         </div>
@@ -791,7 +750,7 @@ export const getEmailTemplate = (type, data) => {
       content = `
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
           <div style="background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); padding: 50px 40px; text-align: center;">
-            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">ALLUVI</h1>
+            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">{{BRAND_UPPER}}</h1>
             <p style="font-size: 14px; color: rgba(255,255,255,0.9); margin: 8px 0 0 0;">Payment Reminder</p>
           </div>
           <div style="padding: 50px 40px;">
@@ -813,7 +772,7 @@ export const getEmailTemplate = (type, data) => {
                 </div>
               ` : ''}
               <div style="margin: 0 0 12px 0; font-size: 13px; line-height: 1.7; color: #666;">
-                If you are unsure about this email integrity, please contact us via Live Chat on Alluvi usa
+                If you are unsure about this email integrity, please contact us via Live Chat on {{BRAND}}
               </div>
               <div style="margin: 0; font-size: 13px; line-height: 1.7; color: #666;">
                 Orders are typically processed within 2 working days. Once your order is dispatched, you will receive a separate email with your tracking details. Please keep an eye on your inbox (and spam/junk folder) for updates.
@@ -822,14 +781,14 @@ export const getEmailTemplate = (type, data) => {
 
             <div style="text-align: center; margin: 26px 0 0; display: flex; flex-direction: column; gap: 12px; align-items: center;">
               <a href="${String(data?.paymentLink || '').trim()}" style="display: inline-block; background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); color: #ffffff; text-decoration: none; padding: 14px 26px; border-radius: 10px; font-weight: 700; font-size: 16px;">Open Secure Payment Page</a>
-              <a href="https://alluvi.org/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Support</a>
+              <a href="https://{{DOMAIN}}/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Support</a>
             </div>
 
-            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0 0 12px 0;">For your security, please only use the official Alluvi payment page from <strong>www.alluvi.org</strong>.</p>
+            <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0 0 12px 0;">For your security, please only use the official {{BRAND}} payment page from <strong>{{DOMAIN}}</strong>.</p>
             <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">If you’ve already paid, you can ignore this message — our system will update your order automatically once verified.</p>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
           </div>
         </div>
       `;
@@ -838,13 +797,13 @@ export const getEmailTemplate = (type, data) => {
 
     case 'customer_info':
       const customerInfoName = String(data?.customerName || '').trim();
-      const trackUrl = data?.trackUrl || 'https://alluvi.org/track-order';
-      const supportTeam = data?.supportTeam || 'Alluvi Support Team';
+      const trackUrl = data?.trackUrl || 'https://{{DOMAIN}}/track-order';
+      const supportTeam = data?.supportTeam || '{{BRAND}} Support Team';
 
       content = `
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
           <div style="background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); padding: 50px 40px; text-align: center;">
-            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">ALLUVI</h1>
+            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">{{BRAND_UPPER}}</h1>
             <p style="margin: 14px 0 0 0; color: rgba(255,255,255,0.92); font-size: 14px;">Order Update & Tracking</p>
           </div>
 
@@ -855,7 +814,7 @@ export const getEmailTemplate = (type, data) => {
 
             <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">We are currently processing orders for customers on our waiting list and are working diligently to full fill them in first come first serve.</p>
 
-            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">In the meantime, you may track the status of your order using our newly launched tracking feature, you can also pay on it after you have got your email for added reassurance from the official www.alluvi.org website:</p>
+            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">In the meantime, you may track the status of your order using our newly launched tracking feature, you can also pay on it after you have got your email for added reassurance from the official {{DOMAIN}} website:</p>
 
             <div style="background: #f8f9fa; border-left: 4px solid #FF8200; padding: 22px; margin: 22px 0; border-radius: 8px;">
               <div style="font-size: 12px; font-weight: 700; color: #666; margin: 0 0 10px 0; text-transform: uppercase; letter-spacing: 1px;">Track your order</div>
@@ -883,8 +842,8 @@ export const getEmailTemplate = (type, data) => {
           </div>
 
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">For any questions, please contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">For any questions, please contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -913,7 +872,7 @@ export const getEmailTemplate = (type, data) => {
             <p style="margin: 10px 0 0 0; font-size: 13px; color: #666; line-height: 1.7;">If you did not request this, you can ignore this email.</p>
           </div>
           <div style="padding: 20px 40px 30px; text-align: center; color: #888; font-size: 12px;">
-            &copy; ${new Date().getFullYear()} Alluvi
+            &copy; ${new Date().getFullYear()} {{BRAND}}
           </div>
         </div>
       `;
@@ -931,7 +890,7 @@ export const getEmailTemplate = (type, data) => {
 
             <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 18px 0;">Hi ${String(data?.customerName || '').trim() || 'there'},</p>
 
-            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">You recently placed an order request on Alluvi. No payment was taken at that time.</p>
+            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">You recently placed an order request on {{BRAND}}. No payment was taken at that time.</p>
             <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">This email contains your secure link to pay for that order.</p>
 
             <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 10px 0;">If you complete payment before 2 pm (Mon to Fri), your order will ship the same day for next day delivery.</p>
@@ -963,18 +922,18 @@ export const getEmailTemplate = (type, data) => {
 
             <div style="background: #f8f9fa; border-left: 4px solid #FF8200; padding: 22px; margin: 22px 0; border-radius: 8px;">
               <div style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 12px 0;">
-                If you need help, you can message us on Live Chat on the official website <strong>www.alluvi.org</strong>,
+                If you need help, you can message us on Live Chat on the official website <strong>{{DOMAIN}}</strong>,
                 <br/>or use the button below to contact us via Live Chat.
               </div>
               <div style="text-align: center; margin: 0;">
-                <a href="https://alluvi.org/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Alluvi Support</a>
+                <a href="https://{{DOMAIN}}/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact {{BRAND}} Support</a>
               </div>
             </div>
 
             <p style="font-size: 14px; line-height: 1.7; color: #666; margin: 0;">If you did not place this order, you can safely ignore this email.</p>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
           </div>
         </div>
       `;
@@ -1006,12 +965,12 @@ export const getEmailTemplate = (type, data) => {
 
             <div style="text-align: center; margin: 26px 0 0; display: flex; flex-direction: column; gap: 12px; align-items: center;">
               <a href="${paymentPublicBase}/track-order" style="display: inline-block; background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); color: #ffffff; text-decoration: none; padding: 14px 26px; border-radius: 10px; font-weight: 800; font-size: 16px;">Track your order</a>
-              <a href="https://alluvi.org/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Alluvi Support</a>
+              <a href="https://{{DOMAIN}}/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact {{BRAND}} Support</a>
             </div>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -1047,15 +1006,15 @@ export const getEmailTemplate = (type, data) => {
               ` : ''}
             </div>
 
-            <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Thank you for your patience and cooperation, and thank you for shopping with Alluvi.</p>
+            <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Thank you for your patience and cooperation, and thank you for shopping with {{BRAND}}.</p>
 
             <div style="text-align: center; margin: 22px 0 0;">
-              <a href="https://alluvi.org/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact Alluvi Support</a>
+              <a href="https://{{DOMAIN}}/track-order?openChat=1" style="display: inline-block; background: #111111; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 10px; font-weight: 800; font-size: 14px;">Contact {{BRAND}} Support</a>
             </div>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -1099,8 +1058,8 @@ export const getEmailTemplate = (type, data) => {
               <p style="font-size: 12px; line-height: 1.7; color: #777; margin: 0;">If you did not place this order, you can safely ignore this email.</p>
             </div>
             <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 34px 24px; text-align: center;">
-              <p style="font-size: 11px; color: #aaa; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-              <p style="font-size: 11px; color: #aaa; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none; font-weight: 800;">Alluvi usa</a>.</p>
+              <p style="font-size: 11px; color: #aaa; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+              <p style="font-size: 11px; color: #aaa; margin: 8px 0;">For help, contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none; font-weight: 800;">{{BRAND}}</a>.</p>
             </div>
           </div>
         </div>
@@ -1121,7 +1080,7 @@ export const getEmailTemplate = (type, data) => {
       content = `
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
           <div style="background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); padding: 50px 40px; text-align: center;">
-            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">ALLUVI</h1>
+            <h1 style="font-size: 36px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -1px;">{{BRAND_UPPER}}</h1>
             <p style="font-size: 14px; color: rgba(255,255,255,0.9); margin: 8px 0 0 0;">Premium Research Peptides</p>
           </div>
           <div style="padding: 50px 40px;">
@@ -1142,8 +1101,8 @@ export const getEmailTemplate = (type, data) => {
             ${data.message ? `<p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 25px 0;">${data.message}</p>` : ''}
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> 2024 Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">For any questions, please contact us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> 2024 {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">For any questions, please contact us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -1191,7 +1150,7 @@ export const getEmailTemplate = (type, data) => {
 
           </div>
           <div style="padding: 20px 40px 30px; text-align: center; color: #888; font-size: 12px;">
-            &copy; ${new Date().getFullYear()} Alluvi
+            &copy; ${new Date().getFullYear()} {{BRAND}}
           </div>
         </div>
       `;
@@ -1203,7 +1162,7 @@ export const getEmailTemplate = (type, data) => {
         <div class="email-container">
           ${baseStyle}
           <div class="email-header">
-            <h1 class="email-logo">ALLUVI</h1>
+            <h1 class="email-logo">{{BRAND_UPPER}}</h1>
           </div>
           <div class="email-body">
             <h2 class="email-title">Your Order Has Been Delivered! </h2>
@@ -1217,11 +1176,11 @@ export const getEmailTemplate = (type, data) => {
 
             <p class="email-text" style="margin-top: 30px;">If you have any questions or concerns about your order, please don't hesitate to contact us.</p>
             
-            <p class="email-text">Thank you for shopping with Alluvi!</p>
+            <p class="email-text">Thank you for shopping with {{BRAND}}!</p>
           </div>
           <div class="email-footer">
-            <p class="email-footer-text"> 2024 Alluvi. All rights reserved.</p>
-            <p class="email-footer-text">Need help? Contact us at support@alluvi.com</p>
+            <p class="email-footer-text"> 2024 {{BRAND}}. All rights reserved.</p>
+            <p class="email-footer-text">Need help? Contact us at {{SUPPORT_EMAIL}}</p>
           </div>
         </div>
       `;
@@ -1232,7 +1191,7 @@ export const getEmailTemplate = (type, data) => {
         <div class="email-container">
           ${baseStyle}
           <div class="email-header">
-            <h1 class="email-logo">ALLUVI</h1>
+            <h1 class="email-logo">{{BRAND_UPPER}}</h1>
           </div>
           <div class="email-body">
             <h2 class="email-title">Order Cancelled</h2>
@@ -1247,8 +1206,8 @@ export const getEmailTemplate = (type, data) => {
             <p class="email-text" style="margin-top: 20px;">If you didn't request this cancellation or have any questions, please contact us immediately.</p>
           </div>
           <div class="email-footer">
-            <p class="email-footer-text"> 2024 Alluvi. All rights reserved.</p>
-            <p class="email-footer-text">Need help? Contact us at support@alluvi.com</p>
+            <p class="email-footer-text"> 2024 {{BRAND}}. All rights reserved.</p>
+            <p class="email-footer-text">Need help? Contact us at {{SUPPORT_EMAIL}}</p>
           </div>
         </div>
       `;
@@ -1259,7 +1218,7 @@ export const getEmailTemplate = (type, data) => {
       const orderNumber = String(data?.orderNumber || '').trim();
       const amount = Number(data?.amount || data?.total || 0);
       const currency = String(data?.currency || 'GBP').trim() || 'GBP';
-      const trackUrl = String(data?.trackUrl || 'https://www.alluvi.org/track-order').trim();
+      const trackUrl = String(data?.trackUrl || 'https://{{DOMAIN}}/track-order').trim();
 
       content = `
         <div style="background: #f3f3f3; padding: 24px 14px;">
@@ -1292,7 +1251,7 @@ export const getEmailTemplate = (type, data) => {
               </div>
             </div>
             <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 34px 24px; text-align: center;">
-              <p style="font-size: 11px; color: #aaa; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
+              <p style="font-size: 11px; color: #aaa; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
             </div>
           </div>
         </div>
@@ -1312,11 +1271,11 @@ export const getEmailTemplate = (type, data) => {
         <div style="max-width: 650px; margin: 20px auto; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
           <div style="background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); padding: 50px 40px; text-align: center;">
             ${headerLogoHtml}
-            <p style="font-size: 14px; color: rgba(255,255,255,0.9); margin: 8px 0 0 0;">Welcome to the Alluvi Affiliate Program</p>
+            <p style="font-size: 14px; color: rgba(255,255,255,0.9); margin: 8px 0 0 0;">Welcome to the {{BRAND}} Affiliate Program</p>
           </div>
           <div style="padding: 50px 40px;">
             <h2 style="font-size: 28px; font-weight: 800; color: #1a1a1a; margin: 0 0 18px 0; line-height: 1.3;">You're in, ${firstName}.</h2>
-            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Your affiliate code is live. Every time someone uses it at checkout, they save ${percent}% and you earn £${rewardAmount.toFixed(2)} in Alluvi credit per unique paying customer.</p>
+            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Your affiliate code is live. Every time someone uses it at checkout, they save ${percent}% and you earn £${rewardAmount.toFixed(2)} in {{BRAND}} credit per unique paying customer.</p>
 
             <div style="background: #f8f9fa; border-left: 4px solid #FF8200; padding: 24px; margin: 22px 0; border-radius: 8px; text-align: center;">
               <div style="font-size: 13px; color: #666; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 1px;">Your promo code</div>
@@ -1327,7 +1286,7 @@ export const getEmailTemplate = (type, data) => {
             <h3 style="font-size: 18px; font-weight: 700; color: #1a1a1a; margin: 30px 0 12px 0;">How to share on TikTok</h3>
             <div style="background: #fff8f0; border: 1px solid #ffe0bf; padding: 20px; margin: 0 0 22px 0; border-radius: 8px;">
               <p style="font-size: 14px; line-height: 1.7; color: #4a4a4a; margin: 0 0 10px 0;">Drop your code in your bio, captions, or pinned comments. A simple opener that works:</p>
-              <div style="background: #ffffff; border: 1px dashed #ffb573; padding: 14px; border-radius: 6px; font-style: italic; color: #1a1a1a; font-size: 14px; line-height: 1.6;">"Use code <strong>${promoCode}</strong> at Alluvi usa for ${percent}% off your first order."</div>
+              <div style="background: #ffffff; border: 1px dashed #ffb573; padding: 14px; border-radius: 6px; font-style: italic; color: #1a1a1a; font-size: 14px; line-height: 1.6;">"Use code <strong>${promoCode}</strong> at {{BRAND}} for ${percent}% off your first order."</div>
             </div>
 
             <p style="font-size: 15px; line-height: 1.7; color: #4a4a4a; margin: 0 0 22px 0;">Track your redemptions and credit balance from your Track Orders page anytime.</p>
@@ -1338,8 +1297,8 @@ export const getEmailTemplate = (type, data) => {
             </div>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">Questions? Reach us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">Questions? Reach us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -1361,7 +1320,7 @@ export const getEmailTemplate = (type, data) => {
           </div>
           <div style="padding: 50px 40px;">
             <h2 style="font-size: 28px; font-weight: 800; color: #1a1a1a; margin: 0 0 18px 0; line-height: 1.3;">You just earned £${rewardAmount.toFixed(2)}, ${firstName}.</h2>
-            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Someone used your affiliate code <strong>${promoCode}</strong> at checkout and their order has been paid. £${rewardAmount.toFixed(2)} in Alluvi credit has been added to your balance.</p>
+            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Someone used your affiliate code <strong>${promoCode}</strong> at checkout and their order has been paid. £${rewardAmount.toFixed(2)} in {{BRAND}} credit has been added to your balance.</p>
 
             <div style="background: #f8f9fa; border-left: 4px solid #00d4aa; padding: 24px; margin: 22px 0; border-radius: 8px;">
               <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px;">
@@ -1385,8 +1344,8 @@ export const getEmailTemplate = (type, data) => {
             </div>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">Questions? Reach us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">Questions? Reach us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -1407,19 +1366,19 @@ export const getEmailTemplate = (type, data) => {
 
           <p style="font-size: 16px; line-height: 1.7; color: #1a1a1a; margin: 0 0 20px 0;">Good luck.</p>
 
-          <p style="font-size: 16px; line-height: 1.7; color: #1a1a1a; margin: 0 0 4px 0;">— The Alluvi team</p>
-          <p style="font-size: 13px; line-height: 1.6; color: #888; margin: 0 0 28px 0;"><a href="https://alluvi.org" style="color: #888; text-decoration: underline;">Alluvi usa</a></p>
+          <p style="font-size: 16px; line-height: 1.7; color: #1a1a1a; margin: 0 0 4px 0;">— The {{BRAND}} team</p>
+          <p style="font-size: 13px; line-height: 1.6; color: #888; margin: 0 0 28px 0;"><a href="https://{{DOMAIN}}" style="color: #888; text-decoration: underline;">{{BRAND}}</a></p>
 
           <hr style="border: none; border-top: 1px solid #eaeaea; margin: 24px 0;" />
 
-          <p style="font-size: 11px; line-height: 1.55; color: #999; margin: 0;">You're receiving this because you entered the Alluvi giveaway at Alluvi usa. Alluvi products are supplied for in vitro R&amp;D only — not for human or veterinary use. To opt out, reply with "unsubscribe".</p>
+          <p style="font-size: 11px; line-height: 1.55; color: #999; margin: 0;">You're receiving this because you entered the {{BRAND}} giveaway at {{BRAND}}. {{BRAND}} products are supplied for in vitro R&amp;D only — not for human or veterinary use. To opt out, reply with "unsubscribe".</p>
         </div>
       `;
       break;
     }
 
     case 'newsletter_winner': {
-      const claimUrl = safeText(data?.claimUrl, '').trim() || `mailto:info@alluvi.org?subject=Giveaway%20winner%20-%20claim%20my%20prize`;
+      const claimUrl = safeText(data?.claimUrl, '').trim() || `mailto:{{SUPPORT_EMAIL}}?subject=Giveaway%20winner%20-%20claim%20my%20prize`;
       const productName = safeText(data?.productName, 'Retatrutide 40mg pen');
       const claimDeadline = safeText(data?.claimDeadline, '14 days');
       const firstName = safeText(data?.firstName, '').trim() || 'there';
@@ -1433,7 +1392,7 @@ export const getEmailTemplate = (type, data) => {
           </div>
           <div style="padding: 50px 40px;">
             <h2 style="font-size: 28px; font-weight: 800; color: #1a1a1a; margin: 0 0 18px 0; line-height: 1.3;">Congratulations, ${firstName} — you've won!</h2>
-            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Brilliant news. Your email was drawn for this month's Alluvi giveaway. The prize is yours: a free <strong>${productName}</strong>, on us.</p>
+            <p style="font-size: 16px; line-height: 1.7; color: #4a4a4a; margin: 0 0 16px 0;">Brilliant news. Your email was drawn for this month's {{BRAND}} giveaway. The prize is yours: a free <strong>${productName}</strong>, on us.</p>
 
             <div style="background: #f8f9fa; border-left: 4px solid #FF8200; padding: 24px; margin: 22px 0; border-radius: 8px; text-align: center;">
               <div style="font-size: 13px; color: #666; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 1px;">Your prize</div>
@@ -1448,11 +1407,11 @@ export const getEmailTemplate = (type, data) => {
               <a href="${claimUrl}" style="display: inline-block; background: linear-gradient(135deg, #FF8200 0%, #E67700 100%); color: #ffffff; text-decoration: none; padding: 14px 26px; border-radius: 10px; font-weight: 800; font-size: 16px;">Claim your prize</a>
             </div>
 
-            <p style="font-size: 12px; line-height: 1.6; color: #999; margin: 30px 0 0 0; text-align: center;">If you have any trouble, reply directly to this email and we'll sort it out. Alluvi products are supplied for in vitro R&amp;D only.</p>
+            <p style="font-size: 12px; line-height: 1.6; color: #999; margin: 30px 0 0 0; text-align: center;">If you have any trouble, reply directly to this email and we'll sort it out. {{BRAND}} products are supplied for in vitro R&amp;D only.</p>
           </div>
           <div style="background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #ffffff; padding: 40px; text-align: center;">
-            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} Alluvi. All rights reserved.</p>
-            <p style="font-size: 14px; color: #999; margin: 8px 0;">Questions? Reach us via Live Chat on <a href="https://alluvi.org" style="color: #FF8200; text-decoration: none;">Alluvi usa</a>.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;"> ${new Date().getFullYear()} {{BRAND}}. All rights reserved.</p>
+            <p style="font-size: 14px; color: #999; margin: 8px 0;">Questions? Reach us via Live Chat on <a href="https://{{DOMAIN}}" style="color: #FF8200; text-decoration: none;">{{BRAND}}</a>.</p>
           </div>
         </div>
       `;
@@ -1500,38 +1459,30 @@ export const sendEmail = async (to, subject, type, data, opts = {}) => {
 
     console.log('Attempting to send email:', { to, subject, type });
 
-    let htmlContent = getEmailTemplate(type, data);
-
-    // Everything goes through TurboSMTP (see order-emails.js). A storefront email
-    // is sent as that site's brand/domain; the main Alluvi site (no brandTheme)
-    // is sent as the configured EMAIL_FROM_EMAIL sender. If no TurboSMTP account
-    // is configured for the sender's domain the send is skipped — it never falls
-    // back to another provider.
-    const brandTheme = opts?.theme || data?.brandTheme || null;
+    // Everything goes through TurboSMTP (see order-emails.js), sent as the
+    // storefront the request/order belongs to. Without a storefront nothing is
+    // sent. If no TurboSMTP account is configured for the storefront's domain the
+    // send is skipped — it never falls back to another provider or sender.
+    const theme = opts?.theme || data?.brandTheme || null;
+    if (!theme) {
+      console.warn('[emailService] no storefront for email; not sent', { to, subject, type });
+      return { success: false, skipped: 'no-brand-match', error: 'no-brand-match' };
+    }
+    const htmlContent = rebrand(getEmailTemplate(type, { ...data, brandTheme: theme }), theme);
     const cleanHeaders = Object.fromEntries(
       Object.entries(opts?.headers && typeof opts.headers === 'object' ? opts.headers : {})
         .filter(([, v]) => v !== undefined && v !== null && v !== '')
+        .map(([k, v]) => [k, rebrand(v, theme)])
     );
     const plainText = (opts && typeof opts.text === 'string' && opts.text.trim()) ? opts.text : '';
 
-    let theme = brandTheme;
-    let from;
-    if (!brandTheme) {
-      const fromEmail = env('EMAIL_FROM_EMAIL', 'info@alluvi.org');
-      const fromNameRaw = env('EMAIL_FROM_NAME', 'Team Alluvi');
-      theme = { key: 'alluvi', brand: 'Alluvi', domain: fromEmail.split('@')[1] || 'alluvi.org' };
-      from = { email: fromEmail, name: /klyme/i.test(fromNameRaw) ? 'Alluvi' : fromNameRaw };
-    }
-
     const r = await sendBrandedEmail({
       theme,
-      from,
       to,
-      subject: rebrand(subject, brandTheme),
+      subject: rebrand(subject, theme),
       html: htmlContent,
-      text: plainText ? rebrand(plainText, brandTheme) : undefined,
+      text: plainText ? rebrand(plainText, theme) : undefined,
       headers: Object.keys(cleanHeaders).length ? cleanHeaders : undefined,
-      attachments: !brandTheme && Array.isArray(opts?.attachments) ? opts.attachments : [],
     });
     if (!r?.success) {
       console.error('TurboSMTP send failed:', { brand: theme.key, error: r?.error || r?.skipped });
@@ -1620,12 +1571,7 @@ export const sendPaymentSuccessfulEmail = async (to, data = {}) => {
     subject,
     'payment_successful',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1636,12 +1582,7 @@ export const sendKlymePaymentSuccessfulEmail = async (to, data = {}) => {
     subject,
     'klyme_payment_successful',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1652,12 +1593,7 @@ export const sendPaymentDeclinedEmail = async (to, data = {}) => {
     subject,
     'payment_declined',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1668,12 +1604,7 @@ export const sendPaymentScreenshotReceivedEmail = async (to, data = {}) => {
     subject,
     'payment_screenshot_received',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1684,12 +1615,7 @@ export const sendDeliveryInformationEmail = async (to, data = {}) => {
     subject,
     'delivery_information',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1700,12 +1626,7 @@ export const sendKlymePaymentRejectedEmail = async (to, data = {}) => {
     subject,
     'klyme_payment_rejected',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1716,12 +1637,7 @@ export const sendRefundInitiatedEmail = async (to, data = {}) => {
     subject,
     'refund_initiated',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1751,12 +1667,7 @@ export const sendHasInvoiceEmail = async (to, invoiceData = {}) => {
 };
 
 export const sendIbalticxEmail = async (to, invoiceData = {}) => {
-  const baseUrl = String(env('PUBLIC_BASE_URL', env('PUBLIC_API_BASE_URL', 'https://alluvi.org'))).replace(/\/$/, '');
-  const explicitLogoUrl = String(invoiceData?.logoUrl || '').trim();
-  const payload = {
-    ...invoiceData,
-    ...(!explicitLogoUrl && invoiceData?.logoUrl === undefined ? { logoUrl: `${baseUrl}/images/Alluvi-logo-2-white.png` } : {}),
-  };
+  const payload = { ...invoiceData };
 
   return await sendEmail(
     to,
@@ -1776,18 +1687,13 @@ export const sendCustomerInfoEmail = async (to, data = {}) => {
 };
 
 export const sendAffiliateWelcomeEmail = async (to, data = {}) => {
-  const subject = data?.subject || 'Welcome to the Alluvi Affiliate Program';
+  const subject = data?.subject || 'Welcome to the {{BRAND}} Affiliate Program';
   return await sendEmail(
     to,
     subject,
     'affiliate_welcome',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
@@ -1798,19 +1704,14 @@ export const sendAffiliateRewardNotificationEmail = async (to, data = {}) => {
     subject,
     'affiliate_redemption',
     data,
-    (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
-      return {
-        attachments: nm ? [nm] : [],
-      };
-    })()
+    {}
   );
 };
 
 // Plain-language subjects + List-Unsubscribe + plain-text alternative all push these
 // emails toward the Primary tab in Gmail. Without a plain-text part, the message
 // looks like marketing-only HTML and is very likely to land in Promotions.
-const NEWSLETTER_UNSUBSCRIBE_MAILTO = `mailto:${env('EMAIL_FROM_EMAIL', 'info@alluvi.org')}?subject=Unsubscribe`;
+const NEWSLETTER_UNSUBSCRIBE_MAILTO = `mailto:{{SUPPORT_EMAIL}}?subject=Unsubscribe`;
 
 export const sendNewsletterEntryEmail = async (to, data = {}) => {
   const productName = (data?.productName && String(data.productName).trim()) || 'Retatrutide 40mg pen';
@@ -1828,13 +1729,13 @@ export const sendNewsletterEntryEmail = async (to, data = {}) => {
     ``,
     `Good luck.`,
     ``,
-    `— The Alluvi team`,
-    `https://alluvi.org`,
+    `— The {{BRAND}} team`,
+    `https://{{DOMAIN}}`,
     ``,
     `--`,
-    `You're receiving this because you entered the Alluvi giveaway at Alluvi usa.`,
+    `You're receiving this because you entered the {{BRAND}} giveaway at {{BRAND}}.`,
     `To opt out, reply with "unsubscribe".`,
-    `Alluvi products are for in vitro R&D only.`,
+    `{{BRAND}} products are for in vitro R&D only.`,
   ].join('\n');
 
   return await sendEmail(
@@ -1843,9 +1744,7 @@ export const sendNewsletterEntryEmail = async (to, data = {}) => {
     'newsletter_entry',
     data,
     (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
       return {
-        attachments: nm ? [nm] : [],
         text,
         headers: {
           'List-Unsubscribe': `<${NEWSLETTER_UNSUBSCRIBE_MAILTO}>`,
@@ -1860,9 +1759,9 @@ export const sendNewsletterEntryEmail = async (to, data = {}) => {
 export const sendNewsletterWinnerEmail = async (to, data = {}) => {
   const productName = (data?.productName && String(data.productName).trim()) || 'Retatrutide 40mg pen';
   const claimDeadline = (data?.claimDeadline && String(data.claimDeadline).trim()) || '14 days';
-  const claimUrl = (data?.claimUrl && String(data.claimUrl).trim()) || `mailto:${env('EMAIL_FROM_EMAIL', 'info@alluvi.org')}?subject=Giveaway%20winner%20-%20claim%20my%20prize`;
+  const claimUrl = (data?.claimUrl && String(data.claimUrl).trim()) || `mailto:{{SUPPORT_EMAIL}}?subject=Giveaway%20winner%20-%20claim%20my%20prize`;
   // Conversational subject — avoid emoji/all-caps in subject which classifiers flag as bulk
-  const subject = data?.subject || `Good news about the Alluvi giveaway`;
+  const subject = data?.subject || `Good news about the {{BRAND}} giveaway`;
 
   const text = [
     `Hi,`,
@@ -1877,11 +1776,11 @@ export const sendNewsletterWinnerEmail = async (to, data = {}) => {
     `Claim link: ${claimUrl}`,
     ``,
     `Cheers,`,
-    `The Alluvi team`,
-    `https://alluvi.org`,
+    `The {{BRAND}} team`,
+    `https://{{DOMAIN}}`,
     ``,
     `--`,
-    `Alluvi products are for in vitro R&D only. If you didn't enter the`,
+    `{{BRAND}} products are for in vitro R&D only. If you didn't enter the`,
     `giveaway, ignore this email and we'll redraw.`,
   ].join('\n');
 
@@ -1891,9 +1790,7 @@ export const sendNewsletterWinnerEmail = async (to, data = {}) => {
     'newsletter_winner',
     data,
     (() => {
-      const nm = getAlluviLogoInlineAttachmentForNodemailer();
       return {
-        attachments: nm ? [nm] : [],
         text,
         headers: {
           // Winner is technically transactional — no unsubscribe required, but including it

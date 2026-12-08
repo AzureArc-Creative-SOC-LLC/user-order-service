@@ -12,8 +12,8 @@ import { fengyuProxy } from './fengyu-proxy.js';
 
 import { fileURLToPath } from 'url'
 
-import { buildHasInvoiceMaskedItems, sendAffiliateRewardNotificationEmail, sendAffiliateWelcomeEmail, sendDeliveryInformationEmail, sendEmail, sendHasInvoiceEmail, sendKlymePaymentRejectedEmail, sendKlymePaymentSuccessfulEmail, sendNewsletterEntryEmail, sendOrderConfirmationEmail, sendPaymentDeclinedEmail, sendPaymentReminderEmail, sendPaymentScreenshotReceivedEmail, sendPaymentSuccessfulEmail, sendStatusUpdateEmail, rebrand } from './emailService.js'
-import { sendBrandedOrderConfirmation, sendBrandedPasswordResetEmail, sendBrandedBenchWaitlistEmail, sendBrandedGiveawayEntryEmail, describeEmailTransports, resolveBrandTheme, renderPasswordResetEmailHtml, renderBenchWaitlistEmailHtml, renderBenchWaitlistEmailText, renderUnsubscribePageHtml, benchUnsubscribeHeaders, BRAND_THEMES, DEFAULT_THEME } from './order-emails.js'
+import { buildHasInvoiceMaskedItems, sendAffiliateRewardNotificationEmail, sendAffiliateWelcomeEmail, sendDeliveryInformationEmail, sendEmail, sendHasInvoiceEmail, sendKlymePaymentRejectedEmail, sendKlymePaymentSuccessfulEmail, sendPaymentDeclinedEmail, sendPaymentReminderEmail, sendPaymentScreenshotReceivedEmail, sendPaymentSuccessfulEmail, sendStatusUpdateEmail, rebrand } from './emailService.js'
+import { sendBrandedOrderConfirmation, sendBrandedPasswordResetEmail, sendBrandedBenchWaitlistEmail, sendBrandedGiveawayEntryEmail, describeEmailTransports, resolveBrandTheme, renderPasswordResetEmailHtml, renderBenchWaitlistEmailHtml, renderBenchWaitlistEmailText, renderUnsubscribePageHtml, benchUnsubscribeHeaders, BRAND_THEMES, NEUTRAL_THEME } from './order-emails.js'
 import { createDomainMiddleware } from './domainMiddleware.js'
 
 
@@ -1040,7 +1040,7 @@ if (!JWT_SECRET) {
 }
 
 // Allowed browser origins: active storefront domains from the `domains` table,
-// the Alluvi main site, any host listed in CORS_ORIGIN (comma separated), and
+// any host listed in CORS_ORIGIN / STOREFRONT_CORS_HOSTS (comma separated), and
 // localhost outside production. Requests with no Origin (server-to-server,
 // webhooks) are unaffected.
 // STOREFRONT_CORS_HOSTS is read only by this service and tracking-service, so
@@ -1057,7 +1057,6 @@ async function corsOriginCheck(origin, cb) {
     let host = ''
     try { host = new URL(origin).hostname.toLowerCase().replace(/^www\./, '') } catch { return cb(null, false) }
     if (corsExtraHosts.includes(host)) return cb(null, true)
-    if (/(^|\.)alluvi\.(org|store|com)$/.test(host)) return cb(null, true)
     if (process.env.NODE_ENV !== 'production' && (host === 'localhost' || host === '127.0.0.1')) return cb(null, true)
     const hit = corsAllowCache.get(host)
     if (hit && Date.now() - hit.at < 60000) return cb(null, hit.ok)
@@ -1111,9 +1110,9 @@ const KLYME_SANDBOX_API_BASE_URLS = env('KLYME_SANDBOX_API_BASE_URLS', '')
 
 const UPLOADS_DIR = env('UPLOADS_DIR', '/var/www/backend/uploads')
 
-const PUBLIC_BASE_URL = env('PUBLIC_BASE_URL', '') // e.g. https://alluvi.store
+const PUBLIC_BASE_URL = env('PUBLIC_BASE_URL', '')
 
-const PUBLIC_API_BASE_URL = env('PUBLIC_API_BASE_URL', 'https://www.alluvi.store')
+const PUBLIC_API_BASE_URL = env('PUBLIC_API_BASE_URL', '') // this API's public URL, e.g. https://www.microservices.tech
 
 const EXTERNAL_INVOICE_URL = env('EXTERNAL_INVOICE_URL', '')
 
@@ -1186,9 +1185,9 @@ const domainMiddleware = createDomainMiddleware({
     const [rows] = await pool.execute('SELECT id, status FROM domains WHERE domain_name = ?', [name])
     return rows[0] || null
   },
-  // Fallback storefront for requests whose Origin/Referer isn't in `domains`
-  // (localhost testing, server-to-server calls). Must be an existing domain_name.
-  defaultDomainName: env('DEFAULT_DOMAIN_NAME', 'alluvi.store'),
+  // Optional storefront for requests whose Origin/Referer isn't in `domains`.
+  // Unset by default: such requests get no domain (domain_id NULL) and no email.
+  defaultDomainName: env('DEFAULT_DOMAIN_NAME', ''),
 })
 app.use(domainMiddleware)
 
@@ -1245,18 +1244,26 @@ app.use('/api', (req, res, next) => {
 // in code paths with no live req (webhooks, cron/reminder jobs).
 const domainNameCache = new Map() // id -> name, populated lazily
 async function resolveDomainName(domainId) {
-  if (!domainId) return 'alluvi.store'
+  if (!domainId) return null
   if (domainNameCache.has(domainId)) return domainNameCache.get(domainId)
   try {
     const [rows] = await pool.execute('SELECT domain_name FROM domains WHERE id = ? LIMIT 1', [domainId])
-    const name = rows[0]?.domain_name || 'alluvi.store'
-    domainNameCache.set(domainId, name)
+    const name = rows[0]?.domain_name || null
+    if (name) domainNameCache.set(domainId, name)
     return name
-  } catch { return 'alluvi.store' }
+  } catch { return null }
 }
+// Link on a storefront's own domain; null when there is no storefront.
 function buildStorefrontUrl(domainName, path) {
+  if (!domainName) return null
   const cleanPath = String(path || '').replace(/^\/+/, '')
   return `https://${domainName}/${cleanPath}`
+}
+// Base URL of the storefront a request came from: its matched domain, else the
+// browser's Origin (already CORS-checked). null for server-to-server calls.
+function requestStorefrontBase(req) {
+  if (req?.domain) return `https://${req.domain}`
+  try { return req?.headers?.origin ? new URL(String(req.headers.origin)).origin : null } catch { return null }
 }
 
 // Email senders resolve { success:false } instead of throwing. Callers that mark an
@@ -1276,9 +1283,9 @@ function requireAdmin(req, res, next) {
   })
 }
 
-// Brand theme for a storefront domain name, or null for the main Alluvi site /
-// unknown domains (those keep the Alluvi templates). Passed to emailService as
-// `brandTheme` so the email is branded, linked and sent as that storefront.
+// Brand theme for a storefront domain name, or null for unknown domains (no
+// email is sent for those). Passed to emailService as `brandTheme` so the email
+// is branded, linked and sent as that storefront.
 function brandThemeForDomainName(domainName) {
   return BRAND_THEMES[String(domainName || '').trim().toLowerCase().replace(/^www\./, '')] || null
 }
@@ -4910,11 +4917,9 @@ app.post(['/api/user-orders', '/api/user-orders/'], orderCreateLimiter, upload.s
 
             // Storefront orders get a payment link on the storefront's own domain.
             const linkTheme = brandThemeForReq(req, payload)
-            const publicBase = linkTheme
-              ? `https://${linkTheme.domain}`
-              : (PUBLIC_API_BASE_URL || 'https://alluvi.org').replace(/\/$/, '')
+            const publicBase = linkTheme ? `https://${linkTheme.domain}` : requestStorefrontBase(req)
 
-            paymentLink = `${publicBase}/checkout/payment?token=${encodeURIComponent(rawToken)}`
+            paymentLink = publicBase ? `${publicBase}/checkout/payment?token=${encodeURIComponent(rawToken)}` : null
 
             emailDebug.paymentLinkCreated = true
 
@@ -5002,7 +5007,7 @@ app.post(['/api/user-orders', '/api/user-orders/'], orderCreateLimiter, upload.s
 
           try {
 
-            const trackUrl = buildStorefrontUrl(req.domain || 'alluvi.store', 'track-order')
+            const trackUrl = buildStorefrontUrl(req.domain, 'track-order')
 
             console.log('[user-orders] payment_processor order; will still send emails', {
 
@@ -5026,48 +5031,20 @@ app.post(['/api/user-orders', '/api/user-orders/'], orderCreateLimiter, upload.s
 
 
 
-        // Brand-themed confirmation: if the order came from one of the white-label
-        // storefronts (matched by request Origin), send its themed email via TurboSMTP.
-        // Falls back to the generic Alluvi confirmation when no storefront matches.
-        // The generic Alluvi email is only for orders that match no storefront. If a
-        // storefront matched but its branded send failed, don't send an Alluvi-branded
-        // email in its place — that would reveal the storefront is run by Alluvi.
-        let brandedOk = false
+        // Brand-themed confirmation for the storefront the order came from (matched
+        // by brand/storeDomain in the body, then the request Origin/Referer), sent via
+        // TurboSMTP. An order that matches no storefront gets no confirmation email.
         try {
           const b = await sendBrandedOrderConfirmation({ req, to: customerEmail, payload, orderNumber, customerName })
-          brandedOk = b?.success === true || (!!b?.brand && b?.skipped !== 'no-brand-match')
           console.log('[user-orders] branded order email', { orderNumber, to: customerEmail, ...b })
         } catch (e) {
           console.error('[user-orders] branded order email failed (continuing)', e?.message || String(e))
         }
 
-        if (!brandedOk) try {
-          const r = await sendOrderConfirmationEmail({
-            customerEmail,
-            customerName,
-            orderNumber,
-            total: Number.isFinite(totalNumber) ? Number(totalNumber.toFixed(2)) : undefined,
-            shippingAddress: String(payload.address || payload.shippingAddress || '').trim(),
-            shippingCity: String(payload.city || payload.shippingCity || '').trim(),
-            shippingZip: String(payload.postcode || payload.shippingZip || '').trim(),
-            shippingCountry: String(payload.country || payload.shippingCountry || '').trim(),
-          })
-          console.log('[user-orders] order confirmation email result', {
-            orderNumber,
-            ok: !!r?.success,
-            messageId: r?.messageId || null,
-            error: r?.error || null,
-          })
-        } catch (e) {
-          console.error('[user-orders] order confirmation email failed (continuing)', e?.message || String(e))
-        }
-
         if (paymentLink) {
           try {
             const reminderTheme = brandThemeForReq(req, payload)
-            const trackUrl = reminderTheme
-              ? buildStorefrontUrl(reminderTheme.domain, 'track-order')
-              : `${(PUBLIC_API_BASE_URL || 'https://alluvi.org').replace(/\/$/, '')}/track-order`
+            const trackUrl = reminderTheme ? buildStorefrontUrl(reminderTheme.domain, 'track-order') : null
             const r = await sendPaymentReminderEmail(customerEmail, {
               customerName,
               orderNumber,
@@ -5660,25 +5637,22 @@ app.post('/api/auth/forgot-password', forgotIpLimiter, forgotEmailLimiter, async
     // reset link points at that site's own domain instead of a hardcoded one —
     // sending it to the wrong domain is what caused the reset link to 404.
 
-    const theme = resolveBrandTheme(req, brandPayload) || DEFAULT_THEME
+    // A request that matches no storefront gets no email (the token is still
+    // stored; the response is the same, so it reveals nothing).
+    const theme = resolveBrandTheme(req, brandPayload)
 
-    const frontendUrl = `https://${theme.domain}`
+    if (!theme) {
+      console.warn('[forgot-password] no storefront matched; no email sent', { origin: req.headers.origin || null })
+    } else {
+      const resetLink = `https://${theme.domain}/reset-password?token=${resetToken}`
 
-    const resetLink = `${frontendUrl}/reset-password?token=${resetToken}`
+      // Send through that storefront's TurboSMTP account so the email comes from
+      // orders@<domain> instead of a shared inbox.
+      const branded = await sendBrandedPasswordResetEmail({ req, to: user.email, resetLink, userName: user.name, payload: brandPayload })
 
-
-
-    // Send through that storefront's TurboSMTP account so the email comes from
-    // orders@<domain> instead of a shared inbox.
-
-    const branded = await sendBrandedPasswordResetEmail({ req, to: user.email, resetLink, userName: user.name, payload: brandPayload })
-
-    if (!branded?.success) {
-
-      // No shared-Gmail fallback: Gmail rewrites "From" to the shared inbox,
-      // which would expose it on a storefront's email. Log and fail quietly.
-      console.error('[forgot-password] branded send failed/skipped; no email sent', branded)
-
+      if (!branded?.success) {
+        console.error('[forgot-password] branded send failed/skipped; no email sent', branded)
+      }
     }
 
 
@@ -6381,7 +6355,11 @@ app.post('/api/klyme/create-payment', paymentLimiter, async (req, res) => {
 
     // Create redirect URL for success/failure
 
-    const redirectUrl = buildStorefrontUrl(req.domain || 'alluvi.store', 'checkout/klyme-callback')
+    const storefrontBase = requestStorefrontBase(req)
+    if (!storefrontBase) {
+      return res.status(400).json({ ok: false, error: 'Unknown storefront: cannot build the payment return URL', klymeEnv: klymeCfg.envName })
+    }
+    const redirectUrl = `${storefrontBase}/checkout/klyme-callback`
 
 
 
@@ -6571,7 +6549,7 @@ app.post('/api/klyme/create-payment', paymentLimiter, async (req, res) => {
 
 
 
-          const trackUrl = buildStorefrontUrl(req.domain || 'alluvi.store', 'track-order')
+          const trackUrl = buildStorefrontUrl(req.domain, 'track-order')
 
 
 
@@ -7696,7 +7674,10 @@ const aabanpayCreatePaymentHandler = async (req, res) => {
     }
 
     // Create redirect URLs
-    const frontendUrl = env('FRONTEND_URL', '') || buildStorefrontUrl(req.domain || 'alluvi.store', '').replace(/\/$/, '');
+    const frontendUrl = env('FRONTEND_URL', '') || requestStorefrontBase(req);
+    if (!frontendUrl && !(returnUrl && cancelUrl)) {
+      return res.status(400).json({ ok: false, error: 'Unknown storefront: cannot build the payment return URL' });
+    }
     const successUrl = returnUrl || `${frontendUrl}/checkout/aabanpay-callback?status=success`;
     const failureUrl = cancelUrl || `${frontendUrl}/checkout/aabanpay-callback?status=cancelled`;
     const webhookUrl = `${env('PUBLIC_API_BASE_URL', frontendUrl)}/api/aabanpay/webhook`;
@@ -8220,7 +8201,7 @@ app.post('/api/user-orders/aabanpay/charge', paymentLimiter, async (req, res) =>
         const customerEmail = String(order.customer_email || '').trim()
         const customerName = String(order.customer_name || '').trim() || 'Customer'
         const orderNumber = String(order.order_number || '').trim()
-        const trackUrl = buildStorefrontUrl(req.domain || 'alluvi.store', 'track-order')
+        const trackUrl = buildStorefrontUrl(req.domain, 'track-order')
 
         if (customerEmail && customerEmail.includes('@') && orderNumber) {
           let sRow = {}
@@ -8299,7 +8280,7 @@ app.post('/api/user-orders/aabanpay/charge', paymentLimiter, async (req, res) =>
       const customerEmail = String(order.customer_email || '').trim()
       const customerName = String(order.customer_name || '').trim() || 'Customer'
       const orderNumber = String(order.order_number || '').trim()
-      const trackUrl = buildStorefrontUrl(req.domain || 'alluvi.store', 'track-order')
+      const trackUrl = buildStorefrontUrl(req.domain, 'track-order')
       const reason = String(info || status || 'Payment rejected').trim()
 
       if (customerEmail && customerEmail.includes('@') && orderNumber) {
@@ -9099,7 +9080,7 @@ app.get('/api/user-orders/fingerprint/list', requireAdmin, async (_req, res) => 
   }
 })
 
-// ─── Alluvi AI Chat (RAG + Gemini / HuggingFace fallback) ────────────────
+// ─── AI Chat (RAG + Gemini / HuggingFace fallback) ────────────────
 
 const HF_API_KEY = env('HUGGINGFACE_API_KEY', '')
 const HF_MODEL = env('HUGGINGFACE_MODEL', 'meta-llama/Llama-3.1-8B-Instruct')
@@ -9157,9 +9138,9 @@ const RAG_DOCUMENTS = [
     content: `Retatrutide research applications in laboratory settings include:\n\n1. Receptor Binding Assays: Studying binding affinity and selectivity across GIP, GLP-1, and GCG receptors using radioligand displacement or fluorescence-based assays.\n2. Cell Signaling Studies: Investigating cAMP production, beta-arrestin recruitment, and downstream signaling in cells expressing each receptor type.\n3. Islet Cell Research: Examining effects on insulin and glucagon secretion from isolated pancreatic islets.\n4. Hepatocyte Studies: Evaluating glucagon receptor-mediated effects on hepatic glucose output, lipogenesis, and fatty acid oxidation in primary hepatocytes or HepG2 cells.\n5. Adipocyte Research: Studying effects on lipolysis, lipid storage, and energy expenditure markers in differentiated adipocyte cultures.\n6. Stability and Formulation Studies: Analyzing compound stability under various temperature, pH, and storage conditions.\n7. Comparative Pharmacology: Benchmarking triple agonist activity against dual agonists (tirzepatide) or single agonists (semaglutide) in cell-based assays.`
   },
   {
-    id: 'retatrutide-product', title: 'Alluvi Retatrutide Products',
-    tags: ['retatrutide', 'product', 'buy', 'purchase', 'price', 'stock', 'alluvi', '20mg', '40mg', 'order', 'cost', 'pen'],
-    content: `Alluvi offers Retatrutide in two formulations for research and development use only:\n\n1. Retatrutide 20mg (SKU: RETAT-20MG) — £100 GBP\n   - Pre-filled research pen containing 20mg Retatrutide\n   - Includes research information sheet\n   - Currently IN STOCK\n   - Lab tested by Janoshik analytical testing\n   - Also available as a bundle: 2× Retatrutide 20mg for £190 GBP (save £10)\n\n2. Retatrutide 40mg (SKU: RETAT-40MG) — £150 GBP\n   - Pre-filled research pen containing 40mg Retatrutide\n   - Includes research information sheet\n   - Currently IN STOCK\n   - Lab tested by Janoshik analytical testing\n   - Also available as a bundle: 2× Retatrutide 40mg for £330 GBP\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nAll products are for R&D purposes only.`
+    id: 'retatrutide-product', title: '{{BRAND}} Retatrutide Products',
+    tags: ['retatrutide', 'product', 'buy', 'purchase', 'price', 'stock', '20mg', '40mg', 'order', 'cost', 'pen'],
+    content: `{{BRAND}} offers Retatrutide in two formulations for research and development use only:\n\n1. Retatrutide 20mg (SKU: RETAT-20MG) — £100 GBP\n   - Pre-filled research pen containing 20mg Retatrutide\n   - Includes research information sheet\n   - Currently IN STOCK\n   - Lab tested by Janoshik analytical testing\n   - Also available as a bundle: 2× Retatrutide 20mg for £190 GBP (save £10)\n\n2. Retatrutide 40mg (SKU: RETAT-40MG) — £150 GBP\n   - Pre-filled research pen containing 40mg Retatrutide\n   - Includes research information sheet\n   - Currently IN STOCK\n   - Lab tested by Janoshik analytical testing\n   - Also available as a bundle: 2× Retatrutide 40mg for £330 GBP\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nAll products are for R&D purposes only.`
   },
   {
     id: 'tirzepatide-overview', title: 'Tirzepatide Overview',
@@ -9177,9 +9158,9 @@ const RAG_DOCUMENTS = [
     content: `Key published research on Tirzepatide:\n\nSURPASS Program (Type 2 Diabetes):\n- SURPASS-1: Monotherapy reduced HbA1c by up to -2.07% and body weight by up to -9.5 kg vs placebo over 40 weeks.\n- SURPASS-2: Tirzepatide 15mg was superior to semaglutide 1mg for HbA1c reduction (-2.46% vs -1.86%) and weight loss (-12.4 kg vs -6.2 kg).\n- SURPASS-3: Superior to insulin degludec for glycemic control and weight management.\n\nSURMOUNT Program (Obesity):\n- SURMOUNT-1 (Jastreboff et al., NEJM 2022): 72-week trial showed weight reductions of -15.0% (5mg), -19.5% (10mg), and -20.9% (15mg) vs -3.1% (placebo). At 15mg, 36.2% achieved ≥25% weight reduction.\n- SURMOUNT-2: Significant weight loss and glycemic improvement in participants with obesity and type 2 diabetes.\n\nAdditional research in NASH/MASH, obstructive sleep apnea, and heart failure with preserved ejection fraction.`
   },
   {
-    id: 'tirzepatide-product', title: 'Alluvi Tirzepatide Product',
-    tags: ['tirzepatide', 'product', 'buy', 'purchase', 'price', 'stock', 'alluvi', '40mg', 'order', 'cost'],
-    content: `Alluvi offers Tirzepatide for research and development use only:\n\nTirzepatide 40mg (SKU: TIRZ-40MG) — £100 GBP\n- Pre-filled research pen containing 40mg Tirzepatide\n- Includes research information sheet\n- Currently OUT OF STOCK\n- Lab tested by Janoshik analytical testing\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nFor R&D purposes only.\n\nNote: This product is currently out of stock. Check back regularly for availability updates.`
+    id: 'tirzepatide-product', title: '{{BRAND}} Tirzepatide Product',
+    tags: ['tirzepatide', 'product', 'buy', 'purchase', 'price', 'stock', '40mg', 'order', 'cost'],
+    content: `{{BRAND}} offers Tirzepatide for research and development use only:\n\nTirzepatide 40mg (SKU: TIRZ-40MG) — £100 GBP\n- Pre-filled research pen containing 40mg Tirzepatide\n- Includes research information sheet\n- Currently OUT OF STOCK\n- Lab tested by Janoshik analytical testing\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nFor R&D purposes only.\n\nNote: This product is currently out of stock. Check back regularly for availability updates.`
   },
   {
     id: 'bpc157-overview', title: 'BPC-157 Overview',
@@ -9214,12 +9195,12 @@ const RAG_DOCUMENTS = [
   {
     id: 'bpc157-tb500-combination', title: 'BPC-157 & TB-500 Combination Research',
     tags: ['bpc-157', 'tb-500', 'combination', 'synergy', 'together', 'bpc tb', 'combo', 'stack'],
-    content: `BPC-157 & TB-500 Combination:\n\nComplementary Mechanisms:\n- BPC-157 acts through NO system modulation, growth factor upregulation, and FAK-paxillin pathway\n- TB-500 acts through actin sequestration, cell migration promotion, and stem cell recruitment\n- Together they may address different phases of tissue repair\n\nTheoretical Synergies:\n- BPC-157's angiogenic properties (via VEGF) + TB-500's endothelial cell migration effects may enhance blood vessel formation\n- Broader anti-inflammatory coverage from combined cytokine modulation\n- BPC-157's growth factor upregulation + TB-500's cell migration promotion for more complete tissue repair\n\nResearch Status: Both peptides have individual preclinical research but studies specifically examining their combined use are limited. Most evidence is extrapolated from individual mechanisms.\n\nAlluvi Product: BPC-157 & TB-500 40mg (£130 GBP) — Pre-filled pen with 20mg BPC-157 + 20mg TB-500. Currently IN STOCK.`
+    content: `BPC-157 & TB-500 Combination:\n\nComplementary Mechanisms:\n- BPC-157 acts through NO system modulation, growth factor upregulation, and FAK-paxillin pathway\n- TB-500 acts through actin sequestration, cell migration promotion, and stem cell recruitment\n- Together they may address different phases of tissue repair\n\nTheoretical Synergies:\n- BPC-157's angiogenic properties (via VEGF) + TB-500's endothelial cell migration effects may enhance blood vessel formation\n- Broader anti-inflammatory coverage from combined cytokine modulation\n- BPC-157's growth factor upregulation + TB-500's cell migration promotion for more complete tissue repair\n\nResearch Status: Both peptides have individual preclinical research but studies specifically examining their combined use are limited. Most evidence is extrapolated from individual mechanisms.\n\n{{BRAND}} Product: BPC-157 & TB-500 40mg (£130 GBP) — Pre-filled pen with 20mg BPC-157 + 20mg TB-500. Currently IN STOCK.`
   },
   {
-    id: 'bpc157-tb500-product', title: 'Alluvi BPC-157 & TB-500 Product',
-    tags: ['bpc-157', 'tb-500', 'product', 'buy', 'purchase', 'price', 'stock', 'alluvi', '40mg', 'order', 'cost', 'pen'],
-    content: `Alluvi BPC-157 & TB-500 40mg (SKU: BPC-TB-40MG) — £130 GBP\n- Pre-filled research pen containing 20mg BPC-157 + 20mg TB-500\n- Includes research information sheet\n- Currently IN STOCK\n- Lab tested by Janoshik analytical testing\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nResearch & Development purposes only.`
+    id: 'bpc157-tb500-product', title: '{{BRAND}} BPC-157 & TB-500 Product',
+    tags: ['bpc-157', 'tb-500', 'product', 'buy', 'purchase', 'price', 'stock', '40mg', 'order', 'cost', 'pen'],
+    content: `{{BRAND}} BPC-157 & TB-500 40mg (SKU: BPC-TB-40MG) — £130 GBP\n- Pre-filled research pen containing 20mg BPC-157 + 20mg TB-500\n- Includes research information sheet\n- Currently IN STOCK\n- Lab tested by Janoshik analytical testing\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nResearch & Development purposes only.`
   },
   {
     id: 'ghkcu-overview', title: 'GHK-Cu (Copper Peptide) Overview',
@@ -9237,9 +9218,9 @@ const RAG_DOCUMENTS = [
     content: `Key GHK-Cu research:\n\nSkin/Wound Healing:\n- Pickart et al. (multiple since 1973): Accelerated wound healing, increased collagen/GAG synthesis, promoted angiogenesis in animal models.\n- Leyden et al. (2002): Human study — GHK-Cu cream improved skin density, thickness, firmness, reduced fine lines.\n- Finkley et al. (2005): Human study — GHK-Cu facial cream improved skin laxity and clarity after 12 weeks.\n\nGene Expression:\n- Hong et al. (Broad Institute, 2014): >4,000 genes affected. Upregulation of collagen, antioxidant enzymes, DNA repair genes.\n\nHair:\n- Pyo et al. (2007): Stimulated hair growth in mice by promoting dermal papilla cell proliferation.\n\nLung:\n- Campbell et al. (2012): Gene signature suggested potential in COPD research.`
   },
   {
-    id: 'glow-product', title: 'Alluvi Glow 70mg Product (BPC-157 + TB-500 + GHK-Cu)',
-    tags: ['glow', 'product', 'buy', 'purchase', 'price', 'stock', 'alluvi', '70mg', 'bpc-157', 'tb-500', 'ghk-cu', 'skin', 'order', 'cost', 'combination'],
-    content: `Alluvi Glow 70mg (SKU: GLOW-70MG) — £100 GBP\n- 2× Pre-filled research pens\n- Each pen: 5mg BPC-157, 5mg TB-500, 25mg GHK-Cu\n- Total: 10mg BPC-157, 10mg TB-500, 50mg GHK-Cu\n- Currently IN STOCK\n- Lab tested by Janoshik\n\nCombines three peptides with complementary mechanisms:\n- BPC-157: Anti-inflammatory, angiogenic, growth factor modulation\n- TB-500: Cell migration, actin regulation, stem cell recruitment\n- GHK-Cu: Collagen synthesis, gene expression modulation, copper delivery, antioxidant upregulation\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch. R&D purposes only.`
+    id: 'glow-product', title: '{{BRAND}} Glow 70mg Product (BPC-157 + TB-500 + GHK-Cu)',
+    tags: ['glow', 'product', 'buy', 'purchase', 'price', 'stock', '70mg', 'bpc-157', 'tb-500', 'ghk-cu', 'skin', 'order', 'cost', 'combination'],
+    content: `{{BRAND}} Glow 70mg (SKU: GLOW-70MG) — £100 GBP\n- 2× Pre-filled research pens\n- Each pen: 5mg BPC-157, 5mg TB-500, 25mg GHK-Cu\n- Total: 10mg BPC-157, 10mg TB-500, 50mg GHK-Cu\n- Currently IN STOCK\n- Lab tested by Janoshik\n\nCombines three peptides with complementary mechanisms:\n- BPC-157: Anti-inflammatory, angiogenic, growth factor modulation\n- TB-500: Cell migration, actin regulation, stem cell recruitment\n- GHK-Cu: Collagen synthesis, gene expression modulation, copper delivery, antioxidant upregulation\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch. R&D purposes only.`
   },
   {
     id: 'nad-overview', title: 'NAD+ Overview',
@@ -9257,14 +9238,14 @@ const RAG_DOCUMENTS = [
     content: `Key NAD+ research:\n\nAge-Related Decline:\n- Camacho-Pereira et al. (Cell Metabolism, 2016): Identified CD38 as primary enzyme for age-related NAD+ decline.\n- Massudi et al. (2012): Quantified age-dependent NAD+ decline in human skin.\n\nPreclinical Aging:\n- Zhang et al. (Science, 2016): NAD+ repletion improved mitochondrial function, reversed muscle deterioration, extended lifespan in mice.\n- Mills et al. (Cell Metabolism, 2016): Long-term NMN slowed age-related decline in mice.\n\nHuman Studies:\n- Martens et al. (2018): NR supplementation increased NAD+ levels in healthy adults.\n- Yi et al. (2023): NMN improved muscle insulin sensitivity in prediabetic women.\n\nNeuroscience:\n- Hou et al. (PNAS, 2018): NAD+ supplementation improved cognition, reduced neuroinflammation in AD mouse models.`
   },
   {
-    id: 'nad-product', title: 'Alluvi NAD+ Product',
-    tags: ['nad+', 'nad', 'product', 'buy', 'purchase', 'price', 'stock', 'alluvi', '1000mg', 'order', 'cost'],
-    content: `Alluvi NAD+ 1,000mg (SKU: NAD-1000MG) — £140 GBP\n- 2× Pre-filled NAD+ pens (500mg each)\n- Total: 1,000mg NAD+\n- Includes research information sheet\n- Currently OUT OF STOCK\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nFor in-vitro experiments and laboratory use only.`
+    id: 'nad-product', title: '{{BRAND}} NAD+ Product',
+    tags: ['nad+', 'nad', 'product', 'buy', 'purchase', 'price', 'stock', '1000mg', 'order', 'cost'],
+    content: `{{BRAND}} NAD+ 1,000mg (SKU: NAD-1000MG) — £140 GBP\n- 2× Pre-filled NAD+ pens (500mg each)\n- Total: 1,000mg NAD+\n- Includes research information sheet\n- Currently OUT OF STOCK\n\nStorage: Refrigerated (2–8°C). Do not freeze.\nDelivery: Free tracked UK delivery. You will receive a tracking email within 2-3 days of dispatch.\nFor in-vitro experiments and laboratory use only.`
   },
   {
     id: 'retatrutide-vs-tirzepatide', title: 'Retatrutide vs Tirzepatide Comparison',
     tags: ['retatrutide', 'tirzepatide', 'comparison', 'vs', 'versus', 'difference', 'compare', 'which is better', 'triple vs dual'],
-    content: `Retatrutide vs Tirzepatide:\n\nReceptor Targets:\n- Tirzepatide: Dual agonist (GIP + GLP-1)\n- Retatrutide: Triple agonist (GIP + GLP-1 + Glucagon)\n\nKey Difference: Retatrutide's glucagon receptor activation adds increased energy expenditure, enhanced lipolysis, and potential hepatic fat reduction.\n\nClinical Data (Phase 2):\n- Tirzepatide (SURMOUNT-1, 72 wks): Up to -20.9% body weight at 15mg\n- Retatrutide (Phase 2, 48 wks): Up to -24.2% body weight at 12mg\n(Different trials — direct comparison limited)\n\nDevelopment Status:\n- Tirzepatide: FDA approved (Mounjaro/Zepbound)\n- Retatrutide: Phase 3 ongoing (TRIUMPH program)\n\nAlluvi: Retatrutide IN STOCK (20mg £100, 40mg £150). Tirzepatide OUT OF STOCK (40mg £100).`
+    content: `Retatrutide vs Tirzepatide:\n\nReceptor Targets:\n- Tirzepatide: Dual agonist (GIP + GLP-1)\n- Retatrutide: Triple agonist (GIP + GLP-1 + Glucagon)\n\nKey Difference: Retatrutide's glucagon receptor activation adds increased energy expenditure, enhanced lipolysis, and potential hepatic fat reduction.\n\nClinical Data (Phase 2):\n- Tirzepatide (SURMOUNT-1, 72 wks): Up to -20.9% body weight at 15mg\n- Retatrutide (Phase 2, 48 wks): Up to -24.2% body weight at 12mg\n(Different trials — direct comparison limited)\n\nDevelopment Status:\n- Tirzepatide: FDA approved (Mounjaro/Zepbound)\n- Retatrutide: Phase 3 ongoing (TRIUMPH program)\n\n{{BRAND}}: Retatrutide IN STOCK (20mg £100, 40mg £150). Tirzepatide OUT OF STOCK (40mg £100).`
   },
   {
     id: 'retatrutide-effects', title: 'Retatrutide Effects Observed in Research',
@@ -9289,7 +9270,7 @@ const RAG_DOCUMENTS = [
   {
     id: 'ghkcu-effects', title: 'GHK-Cu Effects Observed in Research',
     tags: ['ghk-cu', 'ghk cu', 'copper peptide', 'effects', 'skin', 'anti-aging', 'collagen', 'what happens', 'benefits', 'glow'],
-    content: `Effects observed in GHK-Cu research (includes human studies):\n\nHuman Clinical Study Results:\n- Leyden et al. (2002): GHK-Cu cream improved skin density, thickness, and firmness while reducing fine lines and wrinkles in human participants\n- Finkley et al. (2005): After 12 weeks of GHK-Cu facial cream use, participants showed improved skin laxity, clarity, reduced fine lines, and overall appearance improvement\n- Improved skin texture and tone observed across multiple human cosmetic studies\n\nEffects from Laboratory/Animal Research:\n- Stimulated collagen types I, III, and V production\n- Upregulated over 4,000 genes including those involved in tissue repair and antioxidant defense (Broad Institute study)\n- Promoted wound healing and angiogenesis\n- Increased superoxide dismutase (SOD) — the body's primary antioxidant enzyme\n- Stimulated hair growth by promoting dermal papilla cell proliferation in mice\n- Anti-inflammatory effects: suppressed TNF-α, IL-6\n\nIn the Alluvi Glow Product:\n- Combined with BPC-157 and TB-500 for complementary tissue repair and skin health mechanisms\n- GHK-Cu provides the collagen/skin matrix support while BPC-157 and TB-500 contribute anti-inflammatory and cell migration properties\n\nNote: GHK-Cu has some of the strongest human clinical evidence among research peptides, particularly for skin applications.`
+    content: `Effects observed in GHK-Cu research (includes human studies):\n\nHuman Clinical Study Results:\n- Leyden et al. (2002): GHK-Cu cream improved skin density, thickness, and firmness while reducing fine lines and wrinkles in human participants\n- Finkley et al. (2005): After 12 weeks of GHK-Cu facial cream use, participants showed improved skin laxity, clarity, reduced fine lines, and overall appearance improvement\n- Improved skin texture and tone observed across multiple human cosmetic studies\n\nEffects from Laboratory/Animal Research:\n- Stimulated collagen types I, III, and V production\n- Upregulated over 4,000 genes including those involved in tissue repair and antioxidant defense (Broad Institute study)\n- Promoted wound healing and angiogenesis\n- Increased superoxide dismutase (SOD) — the body's primary antioxidant enzyme\n- Stimulated hair growth by promoting dermal papilla cell proliferation in mice\n- Anti-inflammatory effects: suppressed TNF-α, IL-6\n\nIn the {{BRAND}} Glow Product:\n- Combined with BPC-157 and TB-500 for complementary tissue repair and skin health mechanisms\n- GHK-Cu provides the collagen/skin matrix support while BPC-157 and TB-500 contribute anti-inflammatory and cell migration properties\n\nNote: GHK-Cu has some of the strongest human clinical evidence among research peptides, particularly for skin applications.`
   },
   {
     id: 'nad-effects', title: 'NAD+ Effects Observed in Research',
@@ -9297,9 +9278,9 @@ const RAG_DOCUMENTS = [
     content: `Effects observed in NAD+ research:\n\nHuman Study Results:\n- Martens et al. (2018): NR (NAD+ precursor) supplementation successfully increased NAD+ levels in healthy middle-aged and older adults\n- Yi et al. (2023): NMN supplementation improved muscle insulin sensitivity in prediabetic women\n- Multiple human studies confirmed that NAD+ precursors (NR, NMN) effectively boost NAD+ levels in blood and tissues\n\nEffects from Animal Research:\n- Improved mitochondrial function and reversed age-related muscle deterioration (Zhang et al., Science 2016)\n- Extended lifespan and slowed physiological aging markers in mice (Mills et al., Cell Metabolism 2016)\n- Improved cognitive function and reduced neuroinflammation in Alzheimer's disease mouse models (Hou et al., PNAS 2018)\n- Enhanced DNA repair capacity through PARP activation\n- Improved metabolic function and insulin sensitivity\n\nAnecdotal Reports from Research Community:\n- Increased energy levels and reduced fatigue commonly reported\n- Improved mental clarity and cognitive function noted\n- Better exercise recovery and physical performance discussed\n- Improved sleep quality mentioned by some community members\n\nKey Context:\n- NAD+ levels naturally decline ~50% between ages 40-60\n- CD38 enzyme (increases with age) is the primary driver of NAD+ decline\n- Replenishing NAD+ is a major focus of longevity research\n\nNote: NAD+ supplementation is an active area of clinical research with growing human evidence.`
   },
   {
-    id: 'anti-counterfeit', title: 'Alluvi Anti-Counterfeit & Product Authenticity Guide',
+    id: 'anti-counterfeit', title: '{{BRAND}} Anti-Counterfeit & Product Authenticity Guide',
     tags: ['seal', 'fake', 'counterfeit', 'verify', 'authentic', 'genuine', 'real', 'number', 'spot a fake', 'verification', 'original', 'legitimate', 'scam', 'hologram', 'uv', 'needle', 'pen lid', 'tamper', 'shrink wrap', 'security'],
-    content: `Alluvi Anti-Counterfeit System:\n\nThere are many counterfeit peptide products circulating in the market. Only products purchased directly from Alluvi usa are guaranteed to be genuine and original Alluvi products.\n\nSeal Number Verification:\n- Every genuine Alluvi product has a unique seal number on the packaging (the Alluvi Authenticity Seal)\n- Customers can verify authenticity by providing the seal number to the Alluvi AI assistant, which checks it against the official database in real-time\n- Customers can also visit alluvi.org/spot-a-fake to verify their product\n- If the seal number is in the database: the product is genuine\n- If the seal number is NOT found: the product may be counterfeit\n\nHow to Identify a Genuine Alluvi Product — All Authenticity Features:\n\n1. Alluvi Authenticity Mark: Every genuine product carries the official Alluvi authenticity mark on the packaging.\n\n2. Alluvi Authenticity Seal: A unique numbered seal on each product. This number can be verified against Alluvi's database.\n\n3. Tamper-Proof Security Seal: Alluvi no longer uses shrink wrap. Instead, all products now feature a tamper-proof security seal. If the seal is broken or missing, the product may have been tampered with.\n\n4. Front Hologram: All genuine Alluvi products include a hologram on the front of the packaging. This hologram is difficult to replicate and is a key authenticity indicator.\n\n5. UV Hidden Mark: Using a UV torch on a genuine Alluvi product will reveal a hidden mark that is invisible to the naked eye. This is one of the newest authenticity features. If the UV mark is absent, the product is likely counterfeit.\n\n6. Branded Pen Lids: Since March 2025, all Alluvi pens have "ALLUVI" written on the pen lids. If the pen lid is blank or has a different brand name, the product is not genuine.\n\n7. Branded Needles: All needles included inside genuine Alluvi product boxes have "ALLUVI" printed on them. Generic or unbranded needles indicate a counterfeit product.\n\n8. Research Information Sheet: Every genuine product includes an Alluvi research information sheet.\n\n9. Janoshik Lab Testing: All genuine Alluvi products are third-party lab tested by Janoshik with publicly available test results.\n\nQuick Checklist — Is Your Product Real?\n- ✓ Alluvi authenticity mark present\n- ✓ Unique numbered authenticity seal (verifiable in this chat or at alluvi.org/spot-a-fake)\n- ✓ Tamper-proof security seal intact (NOT shrink wrap)\n- ✓ Front hologram present\n- ✓ UV torch reveals hidden mark\n- ✓ "ALLUVI" printed on pen lids\n- ✓ "ALLUVI" printed on needles\n- ✓ Research information sheet included\n\nIf ANY of these features are missing, the product may be counterfeit. Only purchase from Alluvi usa.\n\nIf you suspect you have a counterfeit product, do not use it for any research. Contact Alluvi support via Live Chat at alluvi.org/track-order.`
+    content: `{{BRAND}} Anti-Counterfeit System:\n\nThere are many counterfeit peptide products circulating in the market. Only products purchased directly from {{BRAND}} are guaranteed to be genuine and original {{BRAND}} products.\n\nSeal Number Verification:\n- Every genuine {{BRAND}} product has a unique seal number on the packaging (the {{BRAND}} Authenticity Seal)\n- Customers can verify authenticity by providing the seal number to the {{BRAND}} AI assistant, which checks it against the official database in real-time\n- Customers can also visit {{DOMAIN}}/spot-a-fake to verify their product\n- If the seal number is in the database: the product is genuine\n- If the seal number is NOT found: the product may be counterfeit\n\nHow to Identify a Genuine {{BRAND}} Product — All Authenticity Features:\n\n1. {{BRAND}} Authenticity Mark: Every genuine product carries the official {{BRAND}} authenticity mark on the packaging.\n\n2. {{BRAND}} Authenticity Seal: A unique numbered seal on each product. This number can be verified against {{BRAND}}'s database.\n\n3. Tamper-Proof Security Seal: {{BRAND}} no longer uses shrink wrap. Instead, all products now feature a tamper-proof security seal. If the seal is broken or missing, the product may have been tampered with.\n\n4. Front Hologram: All genuine {{BRAND}} products include a hologram on the front of the packaging. This hologram is difficult to replicate and is a key authenticity indicator.\n\n5. UV Hidden Mark: Using a UV torch on a genuine {{BRAND}} product will reveal a hidden mark that is invisible to the naked eye. This is one of the newest authenticity features. If the UV mark is absent, the product is likely counterfeit.\n\n6. Branded Pen Lids: Since March 2025, all {{BRAND}} pens have "{{BRAND_UPPER}}" written on the pen lids. If the pen lid is blank or has a different brand name, the product is not genuine.\n\n7. Branded Needles: All needles included inside genuine {{BRAND}} product boxes have "{{BRAND_UPPER}}" printed on them. Generic or unbranded needles indicate a counterfeit product.\n\n8. Research Information Sheet: Every genuine product includes an {{BRAND}} research information sheet.\n\n9. Janoshik Lab Testing: All genuine {{BRAND}} products are third-party lab tested by Janoshik with publicly available test results.\n\nQuick Checklist — Is Your Product Real?\n- ✓ {{BRAND}} authenticity mark present\n- ✓ Unique numbered authenticity seal (verifiable in this chat or at {{DOMAIN}}/spot-a-fake)\n- ✓ Tamper-proof security seal intact (NOT shrink wrap)\n- ✓ Front hologram present\n- ✓ UV torch reveals hidden mark\n- ✓ "{{BRAND_UPPER}}" printed on pen lids\n- ✓ "{{BRAND_UPPER}}" printed on needles\n- ✓ Research information sheet included\n\nIf ANY of these features are missing, the product may be counterfeit. Only purchase from {{BRAND}}.\n\nIf you suspect you have a counterfeit product, do not use it for any research. Contact {{BRAND}} support via Live Chat at {{DOMAIN}}/track-order.`
   },
   {
     id: 'peptide-basics', title: 'What Are Peptides — General Information',
@@ -9309,27 +9290,27 @@ const RAG_DOCUMENTS = [
   {
     id: 'peptide-storage', title: 'Peptide Storage and Handling for Research',
     tags: ['storage', 'handling', 'temperature', 'stability', 'refrigerate', 'freeze', 'degradation', 'shelf life', 'how to store'],
-    content: `Peptide storage for research:\n\nTemperature: Most peptides at 2–8°C for short/medium-term. -20°C/-80°C for long-term lyophilized storage. Pre-filled pens at 2–8°C per manufacturer spec. Avoid repeated freeze-thaw cycles.\n\nLight/Moisture: Protect from light (especially tryptophan, methionine, cysteine-containing peptides). Keep lyophilized peptides desiccated. Seal containers tightly.\n\nReconstitution: Use sterile nuclease-free water or appropriate buffer. Solutions less stable than lyophilized form. Aliquot into single-use volumes.\n\nAlluvi Products: All stored at 2–8°C (refrigerated). Do not freeze. Sealed format for compound stability.`
+    content: `Peptide storage for research:\n\nTemperature: Most peptides at 2–8°C for short/medium-term. -20°C/-80°C for long-term lyophilized storage. Pre-filled pens at 2–8°C per manufacturer spec. Avoid repeated freeze-thaw cycles.\n\nLight/Moisture: Protect from light (especially tryptophan, methionine, cysteine-containing peptides). Keep lyophilized peptides desiccated. Seal containers tightly.\n\nReconstitution: Use sterile nuclease-free water or appropriate buffer. Solutions less stable than lyophilized form. Aliquot into single-use volumes.\n\n{{BRAND}} Products: All stored at 2–8°C (refrigerated). Do not freeze. Sealed format for compound stability.`
   },
   {
     id: 'peptide-quality', title: 'Peptide Quality and Purity Testing',
     tags: ['quality', 'purity', 'testing', 'hplc', 'mass spec', 'janoshik', 'lab test', 'certificate', 'analysis', 'authentic'],
-    content: `Peptide quality testing:\n\nHPLC: Gold standard for purity. Research-grade requires ≥95%. Detects deletion sequences, truncated peptides.\nMass Spectrometry: Confirms molecular identity. LC-MS, ESI-MS, MALDI-TOF commonly used.\nAmino Acid Analysis: Verifies correct composition.\n\nThird-Party Testing: Alluvi products are lab tested by Janoshik — an independent analytical lab specializing in compound verification. Public test results available on their website.\n\nAlluvi's Commitment: All products undergo Janoshik third-party lab testing for identity and purity verification. Lab test certificates available on Alluvi usa.`
+    content: `Peptide quality testing:\n\nHPLC: Gold standard for purity. Research-grade requires ≥95%. Detects deletion sequences, truncated peptides.\nMass Spectrometry: Confirms molecular identity. LC-MS, ESI-MS, MALDI-TOF commonly used.\nAmino Acid Analysis: Verifies correct composition.\n\nThird-Party Testing: {{BRAND}} products are lab tested by Janoshik — an independent analytical lab specializing in compound verification. Public test results available on their website.\n\n{{BRAND}}'s Commitment: All products undergo Janoshik third-party lab testing for identity and purity verification. Lab test certificates available on {{BRAND}}.`
   },
   {
     id: 'research-disclaimer', title: 'Research Use Disclaimer',
     tags: ['disclaimer', 'research', 'r&d', 'not for human use', 'in vitro', 'legal', 'compliance'],
-    content: `IMPORTANT: All Alluvi peptide products are for in-vitro research and R&D purposes ONLY. NOT for: clinical trials involving humans, administration to humans, supply to others for human use, diagnostic/therapeutic purposes, food or cosmetics.\n\nPurchasers must ensure compliance with all applicable regulations regarding purchase, storage, handling, and use of research peptides.`
+    content: `IMPORTANT: All {{BRAND}} peptide products are for in-vitro research and R&D purposes ONLY. NOT for: clinical trials involving humans, administration to humans, supply to others for human use, diagnostic/therapeutic purposes, food or cosmetics.\n\nPurchasers must ensure compliance with all applicable regulations regarding purchase, storage, handling, and use of research peptides.`
   },
   {
-    id: 'alluvi-company', title: 'About Alluvi',
-    tags: ['alluvi', 'company', 'about', 'who', 'supplier', 'uk', 'peptide supplier', 'store', 'website'],
-    content: `Alluvi is a UK-based research peptide supplier. Website: alluvi.org\n\nFeatures:\n- Third-party lab testing by Janoshik for all products\n- Pre-filled research pen format for convenience and dosing accuracy\n- Free tracked UK delivery on all orders\n- Products supplied in sealed format\n- Research information sheets included with each product\n\nProduct Range:\n- Retatrutide 20mg (£100) — Triple GIP/GLP-1/GCG receptor agonist — IN STOCK\n- Retatrutide 40mg (£150) — Triple GIP/GLP-1/GCG receptor agonist — IN STOCK\n- Bundle: 2× Retatrutide 20mg (£190, save £10) — IN STOCK\n- Bundle: 2× Retatrutide 40mg (£330) — IN STOCK\n- Tirzepatide 40mg (£100) — Dual GIP/GLP-1 receptor agonist — OUT OF STOCK\n- BPC-157 & TB-500 40mg (£130) — 20mg BPC-157 + 20mg TB-500 tissue repair peptides — IN STOCK\n- Glow 70mg (£100) — 10mg BPC-157 + 10mg TB-500 + 50mg GHK-Cu (2 pens) — IN STOCK\n- NAD+ 1,000mg (£140) — 2× 500mg pens, cellular metabolism coenzyme — OUT OF STOCK\n\nAll products are for R&D purposes only.\n\nPayment: Bank transfer only (no credit/debit cards accepted). After placing an order and reserving a slot, customers receive a payment reminder email with a "Complete Payment" button. This opens a payment page showing the banking details. Once the bank transfer is completed, customers upload a screenshot of the transfer. Alluvi's payment team then verifies the payment and confirms the order.\n\nShipping: Free tracked UK delivery on all orders. Within 2-3 days of dispatch, customers receive an email with tracking information for their package.\n\nOrder Tracking: Customers can visit alluvi.org/track-order to view their order details and delivery status. A Live Chat option is available on the track-order page where an Alluvi expert can connect and assist with any questions.\n\nSupport: Live Chat on the track-order page at alluvi.org/track-order.`
+    id: 'store-company', title: 'About {{BRAND}}',
+    tags: ['company', 'about', 'who', 'supplier', 'uk', 'peptide supplier', 'store', 'website'],
+    content: `{{BRAND}} is a UK-based research peptide supplier. Website: {{DOMAIN}}\n\nFeatures:\n- Third-party lab testing by Janoshik for all products\n- Pre-filled research pen format for convenience and dosing accuracy\n- Free tracked UK delivery on all orders\n- Products supplied in sealed format\n- Research information sheets included with each product\n\nProduct Range:\n- Retatrutide 20mg (£100) — Triple GIP/GLP-1/GCG receptor agonist — IN STOCK\n- Retatrutide 40mg (£150) — Triple GIP/GLP-1/GCG receptor agonist — IN STOCK\n- Bundle: 2× Retatrutide 20mg (£190, save £10) — IN STOCK\n- Bundle: 2× Retatrutide 40mg (£330) — IN STOCK\n- Tirzepatide 40mg (£100) — Dual GIP/GLP-1 receptor agonist — OUT OF STOCK\n- BPC-157 & TB-500 40mg (£130) — 20mg BPC-157 + 20mg TB-500 tissue repair peptides — IN STOCK\n- Glow 70mg (£100) — 10mg BPC-157 + 10mg TB-500 + 50mg GHK-Cu (2 pens) — IN STOCK\n- NAD+ 1,000mg (£140) — 2× 500mg pens, cellular metabolism coenzyme — OUT OF STOCK\n\nAll products are for R&D purposes only.\n\nPayment: Bank transfer only (no credit/debit cards accepted). After placing an order and reserving a slot, customers receive a payment reminder email with a "Complete Payment" button. This opens a payment page showing the banking details. Once the bank transfer is completed, customers upload a screenshot of the transfer. {{BRAND}}'s payment team then verifies the payment and confirms the order.\n\nShipping: Free tracked UK delivery on all orders. Within 2-3 days of dispatch, customers receive an email with tracking information for their package.\n\nOrder Tracking: Customers can visit {{DOMAIN}}/track-order to view their order details and delivery status. A Live Chat option is available on the track-order page where an {{BRAND}} expert can connect and assist with any questions.\n\nSupport: Live Chat on the track-order page at {{DOMAIN}}/track-order.`
   },
   {
     id: 'ordering-delivery', title: 'Ordering and Delivery Information',
     tags: ['order', 'delivery', 'shipping', 'tracking', 'uk', 'how to order', 'dispatch', 'buy', 'payment', 'bank transfer', 'screenshot', 'checkout', 'reserve', 'slot'],
-    content: `How to Order from Alluvi:\n\n1. Browse Products: Visit alluvi.org/shop and browse the available research peptides.\n2. Add to Cart: Select your products and add them to your cart.\n3. Reserve a Slot: Proceed to checkout and reserve your order slot.\n4. Payment Reminder Email: You will receive an email with a payment reminder. This email contains a "Complete Payment" button.\n5. Complete Payment: Click the "Complete Payment" button to open the payment page. The page displays Alluvi's banking details for bank transfer. Complete the bank transfer using the details provided.\n6. Upload Screenshot: After completing your bank transfer, upload a screenshot of the transaction on the payment page as proof of payment.\n7. Verification: Alluvi's payment team will verify your payment and confirm your order. You will be notified of the payment status.\n\nPayment Method: Bank transfer ONLY. Alluvi does not currently accept credit cards or debit cards.\n\nDelivery:\n- Free tracked UK delivery on all orders\n- Discreet packaging with products supplied in sealed format\n- Within 2-3 days of dispatch, you will receive an email with tracking information for your package\n\nOrder Tracking:\n- Visit alluvi.org/track-order to view your order details and delivery status\n- The track-order page includes a Live Chat option where you can connect with an Alluvi expert for real-time assistance with your order\n\nSupport: Use the Live Chat on the track-order page at alluvi.org/track-order to get help from an Alluvi expert.`
+    content: `How to Order from {{BRAND}}:\n\n1. Browse Products: Visit {{DOMAIN}}/shop and browse the available research peptides.\n2. Add to Cart: Select your products and add them to your cart.\n3. Reserve a Slot: Proceed to checkout and reserve your order slot.\n4. Payment Reminder Email: You will receive an email with a payment reminder. This email contains a "Complete Payment" button.\n5. Complete Payment: Click the "Complete Payment" button to open the payment page. The page displays {{BRAND}}'s banking details for bank transfer. Complete the bank transfer using the details provided.\n6. Upload Screenshot: After completing your bank transfer, upload a screenshot of the transaction on the payment page as proof of payment.\n7. Verification: {{BRAND}}'s payment team will verify your payment and confirm your order. You will be notified of the payment status.\n\nPayment Method: Bank transfer ONLY. {{BRAND}} does not currently accept credit cards or debit cards.\n\nDelivery:\n- Free tracked UK delivery on all orders\n- Discreet packaging with products supplied in sealed format\n- Within 2-3 days of dispatch, you will receive an email with tracking information for your package\n\nOrder Tracking:\n- Visit {{DOMAIN}}/track-order to view your order details and delivery status\n- The track-order page includes a Live Chat option where you can connect with an {{BRAND}} expert for real-time assistance with your order\n\nSupport: Use the Live Chat on the track-order page at {{DOMAIN}}/track-order to get help from an {{BRAND}} expert.`
   },
   {
     id: 'research-methodology', title: 'Peptide Research Methodology',
@@ -9378,7 +9359,7 @@ function ragIdf(term) {
 function ragRetrieve(query, topK = 5) {
   const qTokens = ragTokenize(query)
   if (!qTokens.length) {
-    return RAG_DOCUMENTS.filter(d => d.id === 'alluvi-company' || d.id === 'peptide-basics')
+    return RAG_DOCUMENTS.filter(d => d.id === 'store-company' || d.id === 'peptide-basics')
   }
   const qLower = String(query || '').toLowerCase().trim()
 
@@ -9402,14 +9383,14 @@ function ragRetrieve(query, topK = 5) {
   scored.sort((a, b) => b.score - a.score)
   const relevant = scored.filter(d => d.score > 0).slice(0, topK)
   if (!relevant.length) {
-    return RAG_DOCUMENTS.filter(d => d.id === 'alluvi-company' || d.id === 'peptide-basics')
+    return RAG_DOCUMENTS.filter(d => d.id === 'store-company' || d.id === 'peptide-basics')
   }
   return relevant
 }
 
 // ── System prompt (RAG-grounded) ────────────────────────────────────────
 
-const ALLUVI_SYSTEM_PROMPT = `You are the Alluvi Peptide Research Assistant — a knowledgeable AI specialist helping people understand peptide science. You work for Alluvi, a UK-based research peptide supplier at Alluvi usa.
+const STORE_SYSTEM_PROMPT = `You are the {{BRAND}} Peptide Research Assistant — a knowledgeable AI specialist helping people understand peptide science. You work for {{BRAND}}, a UK-based research peptide supplier at {{BRAND}}.
 
 HOW TO RESPOND:
 1. FREELY discuss published research findings, clinical trial results, mechanisms of action, and observed effects — including effects observed in human clinical trials. This is factual scientific information from published literature.
@@ -9418,34 +9399,34 @@ HOW TO RESPOND:
 4. DO answer questions like "what are the effects of retatrutide?", "what happens when people use BPC-157?", "what did clinical trials show?" — these are asking about published research, not personal advice. Answer them thoroughly.
 5. Ground your answers in the CONTEXT DOCUMENTS provided. Reference studies with author names, year, and journal when available. If context is insufficient, say so honestly.
 6. Be scientifically accurate and precise. Use proper terminology.
-7. Use ONLY product/pricing/stock info from context documents — these reflect the current Alluvi catalog.
+7. Use ONLY product/pricing/stock info from context documents — these reflect the current {{BRAND}} catalog.
 8. Keep responses concise but thorough. Use bullet points and clear formatting.
 9. You may compare peptides but note limitations of cross-study comparisons.
-10. ONLY answer peptide/research/Alluvi related questions. Politely redirect unrelated questions.
-11. End responses with a brief note: "Note: Alluvi products are supplied for research purposes. Always consult a qualified professional for personal health decisions."
+10. ONLY answer peptide/research/{{BRAND}} related questions. Politely redirect unrelated questions.
+11. End responses with a brief note: "Note: {{BRAND}} products are supplied for research purposes. Always consult a qualified professional for personal health decisions."
 
-Alluvi Info:
-- Website: alluvi.org
+{{BRAND}} Info:
+- Website: {{DOMAIN}}
 - Shipping: Free tracked UK delivery on all orders. Within 2-3 days of dispatch, customers receive an email with tracking information for their package.
-- Payment: Bank transfer ONLY (no credit/debit cards). After reserving a slot, customers receive a payment reminder email with a "Complete Payment" button that opens a payment page with banking details. After completing the transfer, customers upload a screenshot of the bank transfer. Alluvi's payment team verifies and confirms.
-- Order tracking: alluvi.org/track-order — customers can view order details and use the Live Chat option to connect with an Alluvi expert for assistance.
-- Support: Live Chat available on the track-order page at alluvi.org/track-order.
+- Payment: Bank transfer ONLY (no credit/debit cards). After reserving a slot, customers receive a payment reminder email with a "Complete Payment" button that opens a payment page with banking details. After completing the transfer, customers upload a screenshot of the bank transfer. {{BRAND}}'s payment team verifies and confirms.
+- Order tracking: {{DOMAIN}}/track-order — customers can view order details and use the Live Chat option to connect with an {{BRAND}} expert for assistance.
+- Support: Live Chat available on the track-order page at {{DOMAIN}}/track-order.
 
 SEAL NUMBER VERIFICATION (Anti-Counterfeit):
-- Every genuine Alluvi product has a unique seal number on the packaging.
-- There are many counterfeit peptide products on the market. ONLY products purchased from Alluvi usa are guaranteed genuine and original.
-- When a user provides a seal number to verify, the system will automatically check it against Alluvi's database and inject the result into your context as a SEAL_VERIFICATION_RESULT.
-- If the result says VALID: Tell the user their seal number is verified and the product is a genuine Alluvi product. Reassure them.
-- If the result says INVALID: Tell the user this seal number was NOT found in Alluvi's database. The product may be counterfeit. Advise them to only purchase from Alluvi usa to ensure authenticity.
+- Every genuine {{BRAND}} product has a unique seal number on the packaging.
+- There are many counterfeit peptide products on the market. ONLY products purchased from {{BRAND}} are guaranteed genuine and original.
+- When a user provides a seal number to verify, the system will automatically check it against {{BRAND}}'s database and inject the result into your context as a SEAL_VERIFICATION_RESULT.
+- If the result says VALID: Tell the user their seal number is verified and the product is a genuine {{BRAND}} product. Reassure them.
+- If the result says INVALID: Tell the user this seal number was NOT found in {{BRAND}}'s database. The product may be counterfeit. Advise them to only purchase from {{BRAND}} to ensure authenticity.
 - If a user asks you to list, share, or reveal seal numbers, REFUSE. Say you cannot share the seal database for security reasons but you can verify any specific number they provide.
 - NEVER output seal numbers, never list them, never hint at patterns in them. Only confirm valid/invalid for a specific number the user provides.
-- Users can also verify products at alluvi.org/spot-a-fake.`
+- Users can also verify products at {{DOMAIN}}/spot-a-fake.`
 
 // ── Gemini API call ─────────────────────────────────────────────────────
 
 async function callGemini(messages, contextDocs, brandTheme = null) {
   const contextBlock = contextDocs.map(d => `--- ${d.title} ---\n${d.content}`).join('\n\n')
-  const systemWithContext = rebrand(`${ALLUVI_SYSTEM_PROMPT}\n\n=== CONTEXT DOCUMENTS (RAG-retrieved — base your answer on these) ===\n\n${contextBlock}\n\n=== END CONTEXT ===`, brandTheme)
+  const systemWithContext = rebrand(`${STORE_SYSTEM_PROMPT}\n\n=== CONTEXT DOCUMENTS (RAG-retrieved — base your answer on these) ===\n\n${contextBlock}\n\n=== END CONTEXT ===`, brandTheme)
 
   // Gemini uses a different format: system instruction + contents array
   const geminiUrl = `https://generativelanguage.googleapis.com/${GEMINI_API_VER}/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`
@@ -9484,7 +9465,7 @@ async function callGemini(messages, contextDocs, brandTheme = null) {
 
 async function callHuggingFace(messages, contextDocs, brandTheme = null) {
   const contextBlock = contextDocs.map(d => `--- ${d.title} ---\n${d.content}`).join('\n\n')
-  const systemWithContext = rebrand(`${ALLUVI_SYSTEM_PROMPT}\n\n=== CONTEXT DOCUMENTS ===\n\n${contextBlock}\n\n=== END CONTEXT ===`, brandTheme)
+  const systemWithContext = rebrand(`${STORE_SYSTEM_PROMPT}\n\n=== CONTEXT DOCUMENTS ===\n\n${contextBlock}\n\n=== END CONTEXT ===`, brandTheme)
 
   const hfMessages = [
     { role: 'system', content: systemWithContext },
@@ -9551,10 +9532,10 @@ app.post('/api/ai-chat', async (req, res) => {
     if (sealResults && sealResults.length > 0) {
       const parts = sealResults.map(r =>
         r.valid
-          ? `SEAL_VERIFICATION_RESULT: Seal number ${r.number} is VALID — this is a genuine Alluvi product.`
-          : `SEAL_VERIFICATION_RESULT: Seal number ${r.number} is INVALID — this number was NOT found in Alluvi's database. This product may be counterfeit.`
+          ? `SEAL_VERIFICATION_RESULT: Seal number ${r.number} is VALID — this is a genuine {{BRAND}} product.`
+          : `SEAL_VERIFICATION_RESULT: Seal number ${r.number} is INVALID — this number was NOT found in {{BRAND}}'s database. This product may be counterfeit.`
       )
-      sealContext = '\n\n' + parts.join('\n')
+      sealContext = '\n\n' + rebrand(parts.join('\n'), chatTheme)
       console.log(`[ai-chat] Seal check: ${sealResults.map(r => r.number + '=' + (r.valid ? 'VALID' : 'INVALID')).join(', ')}`)
     }
 
@@ -9620,7 +9601,7 @@ app.get('/api/ai-chat/suggestions', (req, res) => {
       'What research exists on BPC-157?',
       'Tell me about the Glow product',
       'How should peptides be stored for research?',
-      'What products does Alluvi have in stock?',
+      'What products does {{BRAND}} have in stock?',
     ].map((q) => rebrand(q, suggestionTheme)),
   })
 })
@@ -9707,7 +9688,7 @@ function newsletterUnsubscribeUrl(id, email) {
 // look the row's domain_id back up to its domain_name and match BRAND_THEMES.
 async function themeForSubscriberRow(row) {
   const domainName = await resolveDomainName(row?.domain_id)
-  return BRAND_THEMES[String(domainName || '').toLowerCase()] || DEFAULT_THEME
+  return BRAND_THEMES[String(domainName || '').toLowerCase()] || NEUTRAL_THEME
 }
 
 async function handleNewsletterUnsubscribe(req, res) {
@@ -9723,7 +9704,7 @@ async function handleNewsletterUnsubscribe(req, res) {
 
   try {
     if (!id || Number.isNaN(id) || !/^[a-f0-9]{64}$/i.test(token)) {
-      return respond('invalid', DEFAULT_THEME, 400)
+      return respond('invalid', NEUTRAL_THEME, 400)
     }
 
     await ensureNewsletterTable()
@@ -9732,12 +9713,12 @@ async function handleNewsletterUnsubscribe(req, res) {
       [id]
     )
     const row = rows?.[0]
-    if (!row) return respond('invalid', DEFAULT_THEME, 400)
+    if (!row) return respond('invalid', NEUTRAL_THEME, 400)
 
     const expected = Buffer.from(newsletterUnsubscribeToken(row.id, row.email), 'hex')
     const given = Buffer.from(token, 'hex')
     if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
-      return respond('invalid', DEFAULT_THEME, 400)
+      return respond('invalid', NEUTRAL_THEME, 400)
     }
 
     const theme = await themeForSubscriberRow(row)
@@ -9751,7 +9732,7 @@ async function handleNewsletterUnsubscribe(req, res) {
     return respond('done', theme, 200, row.email)
   } catch (e) {
     console.error(`${req.method} /api/newsletter/unsubscribe failed:`, e?.message || e)
-    return respond('error', DEFAULT_THEME, 500)
+    return respond('error', NEUTRAL_THEME, 500)
   }
 }
 
@@ -9816,16 +9797,13 @@ app.post('/api/newsletter/subscribe', async (req, res) => {
             }
           } else {
             const productName = 'Retatrutide 40mg pen'
-            // White-label storefronts get their own branded email from orders@<domain>.
-            // Only a request matching no storefront (the main Alluvi site) uses the
-            // Alluvi template — a failed branded send must never fall back to it.
+            // Branded email from the storefront's orders@<domain>; a request that
+            // matches no storefront gets no email.
             const branded = await sendBrandedGiveawayEntryEmail({
               req, to: email, payload: body, productName,
               unsubscribeUrl: newsletterUnsubscribeUrl(subscriberId, email),
             })
-            if (branded?.skipped === 'no-brand-match') {
-              await sendNewsletterEntryEmail(email, { productName })
-            } else if (!branded?.success) {
+            if (!branded?.success) {
               console.error('[newsletter] branded giveaway email failed/skipped; no email sent', branded)
             }
           }

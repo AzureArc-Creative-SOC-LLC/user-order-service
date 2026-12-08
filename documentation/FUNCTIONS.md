@@ -15,8 +15,8 @@ covers:
 ## 1. What this service is
 
 `user-order-service` is a PostgreSQL/Supabase-compatible clone of an original MySQL
-service (`server/user-order-creation`) for **Alluvi**, a peptide research-chemical
-storefront. A single Express app (`index.js`) owns:
+service (`server/user-order-creation`) shared by several white-label peptide
+research-chemical storefronts. A single Express app (`index.js`) owns:
 
 - Customer checkout / order creation and order lookup
 - Manual bank-transfer "payment capture" (screenshot upload + verification)
@@ -50,9 +50,8 @@ backtick identifiers, `UPDATE`/`DELETE ... LIMIT`) run unmodified against Postgr
 
 - **`PORT`** — Read from the `USER_ORDER_CREATION_PORT` env var, default `5003`.
 
-- **`JWT_SECRET`** — ⚠️ Has a hardcoded fallback
-  (`'alluvi_super_secret_key_2024_production_secure_token_12345'`) if the env var
-  isn't set. Used for both customer auth tokens (`requireUserAuth`) and
+- **`JWT_SECRET`** — Required in production (startup fails without it); elsewhere a
+  random per-process secret is used, so tokens reset on restart. Used for both customer auth tokens (`requireUserAuth`) and
   password-reset tokens. Tokens issued by `/api/auth/login`/`/api/auth/register`
   expire after **30 days**.
 
@@ -601,6 +600,6 @@ third party's expected query format).
 
 ### `seal-numbers.json`
 
-A static JSON array of ~250,000 valid Alluvi product authenticity seal numbers,
+A static JSON array of ~250,000 valid product authenticity seal numbers,
 loaded into memory at startup for `checkSealNumbers` (AI chat) and the "Spot a
 Fake"/"verify product" anti-counterfeit endpoints. Not code — a data file.

@@ -5,7 +5,7 @@
 // browser on one of those storefronts places an order, its cross-origin request
 // carries an `Origin` header (e.g. https://luxenlabs.shop). We use that to pick
 // the matching brand theme and render a confirmation email that looks like that
-// specific site — instead of the generic Alluvi template.
+// specific site. A request that matches no storefront gets no email.
 //
 // Transport: TurboSMTP only (Resend, Mailjet and shared Gmail are no longer
 // used). Each storefront domain is housed in one of up to three TurboSMTP
@@ -15,7 +15,7 @@
 // Sender Domain Verification in that account or TurboSMTP rejects the send.
 // A domain listed in no account uses TURBOSMTP_FALLBACK_ACCOUNT if set;
 // otherwise the send is skipped ({ skipped: 'no-transport' }) — it never falls
-// back to another provider or to an Alluvi sender.
+// back to another provider or another sender.
 //
 // Security: all credentials come from process.env (never hard-coded).
 
@@ -200,12 +200,12 @@ const BRAND_BY_KEY = Object.fromEntries(
   Object.values(BRAND_THEMES).map((t) => [t.key, t])
 )
 
-// Fallback theme for requests that don't match a white-label storefront (e.g.
-// the main Alluvi site itself). Same light, card-based look as the branded
-// storefronts get — nothing should ever fall back to a bespoke design.
-const DEFAULT_THEME = {
-  key: 'alluvi', brand: 'Alluvi', domain: 'alluvi.store',
-  tagline: 'Fuel the Shift.', currency: '£',
+// Unbranded look for pages that must render without a storefront (e.g. an
+// invalid unsubscribe link). Never used to send email: a request that matches no
+// storefront gets no email at all.
+const NEUTRAL_THEME = {
+  key: '', brand: '', domain: '',
+  tagline: '', currency: '£',
     bg: '#ffffff', surface: '#faf8f4', heading: '#14202a', body: '#14202a',
     muted: '#5f6c6c', accent: '#4e493e', accentText: '#ffffff', border: '#e1e9e8',
     fontHeading: "'Space Grotesk', Arial, sans-serif",
@@ -496,8 +496,7 @@ export async function sendBrandedOrderConfirmation({ req, to, payload, orderNumb
   if (!to || !String(to).includes('@')) return { skipped: 'no-recipient', brand: theme.key }
 
   const order = orderViewFromPayload(payload || {}, String(orderNumber || '').trim(), customerName)
-  // Like shared-email: no confirmation for an order with no items. Returning
-  // `brand` keeps the caller from sending the generic Alluvi email instead.
+  // Like shared-email: no confirmation for an order with no items.
   if (!order.items.length) return { skipped: 'no-items', brand: theme.key }
 
   const brand = orderEmailBrand(theme)
@@ -587,14 +586,14 @@ function renderPasswordResetEmailText(theme, { userName, resetLink }) {
 
 // Main entry: send a brand-themed password reset email. Resolves the storefront
 // the same way order confirmations do — explicit payload brand/store/domain
-// first, then the request Origin/Referer (falling back to the generic Alluvi
-// theme so nothing ever falls back to a bespoke, unbranded design) — and sends
-// from that storefront's own domain (orders@<domain>) so the "From" address
-// matches the site the user actually signed up on.
-// Returns { skipped } when no TurboSMTP account is configured for the storefront.
-// Returns { success } on send.
+// first, then the request Origin/Referer — and sends from that storefront's own
+// domain (orders@<domain>) so the "From" address matches the site the user
+// actually signed up on.
+// Returns { skipped: 'no-brand-match' } when no storefront matches (no email is
+// sent), { skipped } when no TurboSMTP account is configured, { success } on send.
 export async function sendBrandedPasswordResetEmail({ req, to, resetLink, userName, payload }) {
-  const theme = resolveBrandTheme(req, payload || {}) || DEFAULT_THEME
+  const theme = resolveBrandTheme(req, payload || {})
+  if (!theme) return { skipped: 'no-brand-match' }
 
   if (!to || !String(to).includes('@')) return { skipped: 'no-recipient', brand: theme.key, theme }
 
@@ -689,31 +688,43 @@ function renderBenchWaitlistEmailText(theme, { unsubscribeUrl } = {}) {
 // 'done' (just unsubscribed), 'already' (was already off the list) or
 // 'invalid' (bad/forged link).
 function renderUnsubscribePageHtml(theme, { status, email } = {}) {
-  const t = theme
+  const t = theme || NEUTRAL_THEME
+  // Without a storefront (invalid link, unknown subscriber) the page is unbranded.
+  const branded = !!(t.brand && t.domain)
+  const listName = branded ? `the ${escapeHtml(t.brand)} email list` : 'our email list'
+  const contact = branded
+    ? `, or contact us at <a href="mailto:orders@${escapeHtml(t.domain)}" style="color:${t.accent};">orders@${escapeHtml(t.domain)}</a>`
+    : ''
   const copy = {
-    done: { title: "You've been unsubscribed", body: `${email ? `<strong>${escapeHtml(email)}</strong> has` : 'This address has'} been removed from the ${escapeHtml(t.brand)} email list. You won't receive any further emails from it.` },
-    already: { title: "You're already unsubscribed", body: `This address was already removed from the ${escapeHtml(t.brand)} email list. No further action is needed.` },
-    invalid: { title: 'This link is not valid', body: `We couldn't verify this unsubscribe link. Please use the link from the most recent email we sent you, or contact us at <a href="mailto:orders@${escapeHtml(t.domain)}" style="color:${t.accent};">orders@${escapeHtml(t.domain)}</a>.` },
+    done: { title: "You've been unsubscribed", body: `${email ? `<strong>${escapeHtml(email)}</strong> has` : 'This address has'} been removed from ${listName}. You won't receive any further emails from it.` },
+    already: { title: "You're already unsubscribed", body: `This address was already removed from ${listName}. No further action is needed.` },
+    invalid: { title: 'This link is not valid', body: `We couldn't verify this unsubscribe link. Please use the link from the most recent email we sent you${contact}.` },
   }[status] || { title: 'Something went wrong', body: 'Please try again later.' }
+  const header = branded
+    ? `<tr><td style="padding:34px 40px 24px;text-align:center;border-bottom:1px solid ${t.border};">
+        <div style="font-family:${t.fontHeading};font-size:24px;letter-spacing:3px;font-weight:700;color:${t.heading};text-transform:uppercase;">${escapeHtml(t.brand)}</div>
+        <div style="font-family:${t.fontBody};font-size:13px;color:${t.muted};margin-top:8px;">${escapeHtml(t.tagline)}</div>
+      </td></tr>`
+    : ''
+  const backButton = branded
+    ? `<tr><td style="padding:26px 40px 36px;text-align:center;">
+        <a href="https://${escapeHtml(t.domain)}" style="display:inline-block;background:${t.accent};color:${t.accentText};font-family:${t.fontBody};font-size:14px;font-weight:700;text-decoration:none;padding:13px 28px;border-radius:10px;">Back to ${escapeHtml(t.brand)}</a>
+      </td></tr>`
+    : '<tr><td style="padding:0 0 36px;"></td></tr>'
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>${escapeHtml(copy.title)} — ${escapeHtml(t.brand)}</title></head>
+<meta name="robots" content="noindex"><title>${escapeHtml(copy.title)}${branded ? ` — ${escapeHtml(t.brand)}` : ''}</title></head>
 <body style="margin:0;padding:0;background:${t.bg};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${t.bg};padding:48px 12px;min-height:100vh;">
   <tr><td align="center">
     <table role="presentation" width="520" cellpadding="0" cellspacing="0" style="width:520px;max-width:520px;background:${t.surface};border:1px solid ${t.border};border-radius:14px;overflow:hidden;">
-      <tr><td style="padding:34px 40px 24px;text-align:center;border-bottom:1px solid ${t.border};">
-        <div style="font-family:${t.fontHeading};font-size:24px;letter-spacing:3px;font-weight:700;color:${t.heading};text-transform:uppercase;">${escapeHtml(t.brand)}</div>
-        <div style="font-family:${t.fontBody};font-size:13px;color:${t.muted};margin-top:8px;">${escapeHtml(t.tagline)}</div>
-      </td></tr>
+      ${header}
       <tr><td style="padding:36px 40px 8px;">
         <h1 style="font-family:${t.fontHeading};font-size:24px;line-height:1.25;color:${t.heading};margin:0 0 12px;font-weight:700;">${escapeHtml(copy.title)}</h1>
         <p style="font-family:${t.fontBody};font-size:15px;line-height:1.6;color:${t.body};margin:0;">${copy.body}</p>
       </td></tr>
-      <tr><td style="padding:26px 40px 36px;text-align:center;">
-        <a href="https://${escapeHtml(t.domain)}" style="display:inline-block;background:${t.accent};color:${t.accentText};font-family:${t.fontBody};font-size:14px;font-weight:700;text-decoration:none;padding:13px 28px;border-radius:10px;">Back to ${escapeHtml(t.brand)}</a>
-      </td></tr>
+      ${backButton}
     </table>
   </td></tr>
 </table>
@@ -722,9 +733,9 @@ function renderUnsubscribePageHtml(theme, { status, email } = {}) {
 
 // Main entry: send the brand-themed Bench Programme waitlist email. Resolves the
 // storefront the same way password resets do (explicit payload brand/store/
-// domain, then Origin/Referer, then the generic theme) and sends as that brand
-// from orders@<domain>. Returns { skipped } when no TurboSMTP account is
-// configured for the storefront.
+// domain, then Origin/Referer) and sends as that brand from orders@<domain>.
+// Returns { skipped: 'no-brand-match' } when no storefront matches, { skipped }
+// when no TurboSMTP account is configured for the storefront.
 // RFC 8058 one-click headers: Gmail/Apple Mail show a native "Unsubscribe"
 // button and POST to the URL without the user opening the page.
 function benchUnsubscribeHeaders(theme, unsubscribeUrl) {
@@ -736,7 +747,8 @@ function benchUnsubscribeHeaders(theme, unsubscribeUrl) {
 }
 
 export async function sendBrandedBenchWaitlistEmail({ req, to, payload, unsubscribeUrl }) {
-  const theme = resolveBrandTheme(req, payload || {}) || DEFAULT_THEME
+  const theme = resolveBrandTheme(req, payload || {})
+  if (!theme) return { skipped: 'no-brand-match' }
 
   if (!to || !String(to).includes('@')) return { skipped: 'no-recipient', brand: theme.key, theme }
 
@@ -756,7 +768,6 @@ export async function sendBrandedBenchWaitlistEmail({ req, to, payload, unsubscr
 // ── Giveaway entry confirmation — same card-based look, branded per storefront ─
 // Sent when a visitor enters the giveaway on a white-label storefront
 // (POST /api/newsletter/subscribe, any source other than bench_programme).
-// The main Alluvi site keeps its own template (emailService.sendNewsletterEntryEmail).
 
 function renderGiveawayEntryEmailHtml(theme, { productName, unsubscribeUrl } = {}) {
   const t = theme
@@ -818,9 +829,9 @@ function renderGiveawayEntryEmailText(theme, { productName, unsubscribeUrl } = {
   ].join('\n')
 }
 
-// Returns { skipped: 'no-brand-match' } when the request isn't from a white-label
-// storefront, so the caller can use the main Alluvi giveaway template instead.
-// Otherwise sends as that brand from orders@<domain> and returns { success, ... }.
+// Returns { skipped: 'no-brand-match' } (no email sent) when the request isn't
+// from a storefront. Otherwise sends as that brand from orders@<domain> and
+// returns { success, ... }.
 export async function sendBrandedGiveawayEntryEmail({ req, to, payload, productName, unsubscribeUrl }) {
   const theme = resolveBrandTheme(req, payload || {})
   if (!theme) return { skipped: 'no-brand-match' }
@@ -839,4 +850,4 @@ export async function sendBrandedGiveawayEntryEmail({ req, to, payload, productN
   return { ...result, brand: theme.key }
 }
 
-export { BRAND_THEMES, DEFAULT_THEME, resolveBrandTheme, resolveTurboSmtpAccount, describeEmailTransports, renderOrderEmailHtml, renderPasswordResetEmailHtml, renderPasswordResetEmailText, renderBenchWaitlistEmailHtml, renderBenchWaitlistEmailText, renderUnsubscribePageHtml, benchUnsubscribeHeaders }
+export { BRAND_THEMES, NEUTRAL_THEME, resolveBrandTheme, resolveTurboSmtpAccount, describeEmailTransports, renderOrderEmailHtml, renderPasswordResetEmailHtml, renderPasswordResetEmailText, renderBenchWaitlistEmailHtml, renderBenchWaitlistEmailText, renderUnsubscribePageHtml, benchUnsubscribeHeaders }
