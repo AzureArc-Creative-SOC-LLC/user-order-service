@@ -33,6 +33,33 @@ carried through as `req.user`.
 - Missing header -> `401 { "error": "Missing token" }`
 - Malformed/expired/invalid signature -> `401 { "error": "Invalid token" }`
 
+---
+
+## CORS (browser origins)
+
+Browser requests are allowed only from:
+
+- active storefront domains in the `domains` table (`status = 'active'`, cached 60 s)
+- the Alluvi sites (`*.alluvi.org`, `*.alluvi.store`, `*.alluvi.com`)
+- hosts listed in `CORS_ORIGIN` or `STOREFRONT_CORS_HOSTS` (comma separated, bare hosts)
+- `localhost` / `127.0.0.1` when `NODE_ENV` is not `production`
+
+Requests with no `Origin` header (server-to-server, webhooks) are not restricted.
+
+`CORS_ORIGIN=*` adds nothing here: `*` is ignored by this service (other services that
+share the same `.env` treat it as "allow all"). Use `STOREFRONT_CORS_HOSTS` for
+storefronts that don't have their own domain yet, e.g. Vercel deployments:
+
+```
+STOREFRONT_CORS_HOSTS=jupyter-labs-ecommerce.vercel.app,luxen-ecommerce.vercel.app
+```
+
+Only this service and `tracking-service` read `STOREFRONT_CORS_HOSTS`. Remove a host once
+its storefront moves to its real domain.
+
+Requests from an origin that isn't in `domains` (Vercel, localhost) are attributed to
+`DEFAULT_DOMAIN_NAME` (default `alluvi.store`) for `domain_id` and email branding.
+
 
 ---
 
@@ -178,8 +205,27 @@ not via `requireUserAuth`, but same format/errors).
 
 **Request:** `{ "email": "jane@example.com" }`
 
-Always returns success even if the email doesn't exist (no account enumeration). Sends
-a reset link (valid 1 hour) via Gmail SMTP if the account exists.
+Always returns success even if the email doesn't exist (no account enumeration). If the
+account exists, sends a reset link (valid 1 hour) through TurboSMTP, branded for the
+storefront the request came from.
+
+The storefront is resolved from `brand` / `store` / `storeKey`, then `storeDomain` /
+`storeUrl` in the body, then the `Origin` / `Referer` header. These optional body fields
+are accepted:
+
+```json
+{ "email": "jane@example.com", "brand": "peptiq", "storeDomain": "peptiqlabs.io" }
+```
+
+- **Matched storefront:** sent from `<Brand> <orders@<domain>>`; the link is
+  `https://<domain>/reset-password?token=…`.
+- **No match** (Vercel, localhost, unknown origin): falls back to Alluvi, sent from
+  `orders@alluvi.store` with the link on `https://alluvi.store/reset-password?token=…`.
+
+The sender domain must be listed in a `TURBOSMTP_{n}_DOMAINS` account (or
+`TURBOSMTP_FALLBACK_ACCOUNT` set) and verified there. Otherwise no email is sent and the
+log shows `[forgot-password] branded send failed/skipped … skipped: 'no-transport'`; the
+response is still `200`.
 
 **Response `200`:**
 ```json
@@ -493,6 +539,27 @@ Notes on field aliasing (the code accepts either name):
 - `500` `{ "success": false, "error": "..." }` for any other failure
 
 *(Verified live: missing `email` -> `500 {"success":false,"error":"Missing/invalid required field: email"}`.)*
+
+**Order confirmation email** (sent through TurboSMTP; failures never fail the order):
+
+1. **Branded** — if the request matches a storefront (same resolution as
+   forgot-password: `brand`/`storeDomain` in the body, then `Origin`/`Referer`):
+   - From `<Brand> <orders@<domain>>` (e.g. `Zyra Healthcare <orders@zyrahealthcare.com>`),
+     subject `Your <Brand> order #<orderNumber> is confirmed`.
+   - Same layout as the old `shared-email` template: brand-colour header, items
+     (Item / Qty / Total), Subtotal, Shipping, Tax, Discount (when > 0), Total, shipping
+     address, support email (`support@<domain>`). Brand name, colour and support address
+     come from `ORDER_EMAIL_BRANDS` in `order-emails.js`.
+   - Amounts are formatted in the order's `currency` (orders are stored in GBP).
+     `shipping` and `tax` are taken from the body if sent; otherwise shipping is
+     `total − subtotal + discount` and tax is 0.
+   - Skipped (`skipped: 'no-items'`) when the order has no items.
+2. **Generic Alluvi** — only when no storefront matches; sent from `EMAIL_FROM_EMAIL`
+   (default `info@alluvi.org`). Not sent if a storefront matched but its branded send
+   failed, so a storefront's customer never receives an Alluvi-branded email.
+
+Log lines: `[user-orders] branded order email` and
+`[user-orders] order confirmation email result`.
 
 ---
 
