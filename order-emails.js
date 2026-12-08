@@ -518,6 +518,154 @@ export async function sendBrandedOrderConfirmation({ req, to, payload, orderNumb
   return { ...result, brand: theme.key }
 }
 
+// ── Payment reminder — same template/style as the order confirmation above ────
+// Same layout, font, header colour, footer and sender as renderOrderEmailHtml;
+// content is the payment-reminder wording from emailService.js 'payment_reminder'.
+function renderPaymentReminderEmailHtml(theme, { customerName, orderNumber, paymentLink, total, currency = 'GBP' }) {
+  const brand = orderEmailBrand(theme)
+  const color = brand.primaryColor
+  const brandName = escapeHtml(brand.name)
+  const supportEmail = escapeHtml(brand.supportEmail)
+  const domain = escapeHtml(theme.domain)
+  const link = escapeHtml(paymentLink)
+  const hasTotal = Number.isFinite(Number(total)) && Number(total) > 0
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Payment Reminder</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f3f4f6;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f3f4f6;padding:24px 0;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;">
+
+          <!-- Header -->
+          <tr>
+            <td style="background-color:${color};padding:24px 32px;text-align:center;">
+              <span style="font-size:22px;font-weight:bold;color:#ffffff;font-family:Arial,Helvetica,sans-serif;">${brandName}</span>
+            </td>
+          </tr>
+
+          <!-- Intro -->
+          <tr>
+            <td style="padding:32px;">
+              <h1 style="margin:0 0 8px;font-size:20px;color:#111827;">Final step: complete your payment</h1>
+              <p style="margin:0 0 12px;color:#4b5563;font-size:14px;">Hi ${escapeHtml(customerName || 'there')},</p>
+              <p style="margin:0;color:#4b5563;font-size:14px;line-height:1.5;">
+                Your order is still awaiting payment. Once payment is completed, we can move your order straight into processing.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Order details -->
+          <tr>
+            <td style="padding:0 32px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:14px;color:#4b5563;">
+                <tr>
+                  <td style="padding:12px 0;border-top:2px solid ${color};border-bottom:1px solid #e5e7eb;">Order number</td>
+                  <td align="right" style="padding:12px 0;border-top:2px solid ${color};border-bottom:1px solid #e5e7eb;color:#111827;font-weight:bold;">#${escapeHtml(orderNumber)}</td>
+                </tr>
+                ${hasTotal ? `<tr>
+                  <td style="padding:12px 0 0;font-size:16px;font-weight:bold;color:#111827;">Amount due</td>
+                  <td align="right" style="padding:12px 0 0;font-size:16px;font-weight:bold;color:#111827;">${formatCurrency(total, currency)}</td>
+                </tr>` : ''}
+              </table>
+            </td>
+          </tr>
+
+          <!-- Pay button -->
+          <tr>
+            <td style="padding:28px 32px 8px;text-align:center;">
+              <a href="${link}" style="display:inline-block;background-color:${color};color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:6px;font-size:16px;font-weight:bold;font-family:Arial,Helvetica,sans-serif;">Complete payment</a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 32px 24px;text-align:center;">
+              <p style="margin:0;color:#6b7280;font-size:12px;">Or copy this link into your browser:<br><a href="${link}" style="color:${color};word-break:break-all;">${link}</a></p>
+            </td>
+          </tr>
+
+          <!-- Notes -->
+          <tr>
+            <td style="padding:0 32px 32px;">
+              <h2 style="font-size:14px;color:#111827;margin:0 0 8px;">Good to know</h2>
+              <p style="margin:0 0 8px;color:#4b5563;font-size:14px;line-height:1.5;">Orders are typically processed within 2 working days. Once your order is dispatched, you'll receive a separate email with your tracking details.</p>
+              <p style="margin:0 0 8px;color:#4b5563;font-size:14px;line-height:1.5;">For your security, only use the official ${brandName} payment page from <strong>${domain}</strong>.</p>
+              <p style="margin:0;color:#4b5563;font-size:14px;line-height:1.5;">If you've already paid, you can ignore this message. Your order will update automatically once payment is verified.</p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:24px 32px;background-color:#f9fafb;text-align:center;">
+              <p style="margin:0 0 4px;color:#6b7280;font-size:12px;">
+                Questions about your order? Contact us at <a href="mailto:${supportEmail}" style="color:${color};">${supportEmail}</a>
+              </p>
+              <p style="margin:0;color:#9ca3af;font-size:12px;">&copy; ${new Date().getFullYear()} ${brandName}. All rights reserved.</p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+`
+}
+
+function renderPaymentReminderEmailText(theme, { customerName, orderNumber, paymentLink, total, currency = 'GBP' }) {
+  const brand = orderEmailBrand(theme)
+  const hasTotal = Number.isFinite(Number(total)) && Number(total) > 0
+  const lines = [
+    brand.name,
+    ``,
+    `Final step: complete your payment`,
+    `Hi ${customerName || 'there'},`,
+    `Your order is still awaiting payment. Once payment is completed, we can move your order straight into processing.`,
+    ``,
+    `Order number: #${orderNumber}`,
+    ...(hasTotal ? [`Amount due: ${formatCurrency(total, currency)}`] : []),
+    ``,
+    `Complete payment: ${paymentLink}`,
+    ``,
+    `Orders are typically processed within 2 working days. Once your order is dispatched, you'll receive a separate email with your tracking details.`,
+    `For your security, only use the official ${brand.name} payment page from ${theme.domain}.`,
+    `If you've already paid, you can ignore this message.`,
+    ``,
+    `Questions about your order? Contact us at ${brand.supportEmail}`,
+    `© ${new Date().getFullYear()} ${brand.name}. All rights reserved.`,
+  ]
+  return lines.join('\n')
+}
+
+// Send the payment reminder with the order-confirmation look and sender.
+// Returns { skipped } when no storefront matches / no transport, { success, messageId } on send.
+export async function sendBrandedPaymentReminder({ req, to, payload, orderNumber, customerName, paymentLink }) {
+  const theme = resolveBrandTheme(req, payload || {})
+  if (!theme) return { skipped: 'no-brand-match' }
+  if (!to || !String(to).includes('@')) return { skipped: 'no-recipient', brand: theme.key }
+  if (!paymentLink) return { skipped: 'no-payment-link', brand: theme.key }
+
+  const order = orderViewFromPayload(payload || {}, String(orderNumber || '').trim(), customerName)
+  const brand = orderEmailBrand(theme)
+  const view = { customerName: order.customerName, orderNumber: order.orderNumber, paymentLink, total: order.total, currency: order.currency }
+
+  const result = await sendBrandedEmail({
+    theme,
+    from: { email: `orders@${theme.domain}`, name: brand.fromName },
+    to,
+    subject: `Complete your ${brand.name} payment for order #${order.orderNumber}`,
+    html: renderPaymentReminderEmailHtml(theme, view),
+    text: renderPaymentReminderEmailText(theme, view),
+  })
+  return { ...result, brand: theme.key }
+}
+
 // ── Password reset email — same light, card-based look as order confirmations ──
 
 function renderPasswordResetEmailHtml(theme, { userName, resetLink }) {

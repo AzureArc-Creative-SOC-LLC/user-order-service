@@ -13,7 +13,7 @@ import { fengyuProxy } from './fengyu-proxy.js';
 import { fileURLToPath } from 'url'
 
 import { buildHasInvoiceMaskedItems, sendAffiliateRewardNotificationEmail, sendAffiliateWelcomeEmail, sendDeliveryInformationEmail, sendEmail, sendHasInvoiceEmail, sendKlymePaymentRejectedEmail, sendKlymePaymentSuccessfulEmail, sendPaymentDeclinedEmail, sendPaymentReminderEmail, sendPaymentScreenshotReceivedEmail, sendPaymentSuccessfulEmail, sendStatusUpdateEmail, rebrand } from './emailService.js'
-import { sendBrandedOrderConfirmation, sendBrandedPasswordResetEmail, sendBrandedBenchWaitlistEmail, sendBrandedGiveawayEntryEmail, describeEmailTransports, resolveBrandTheme, renderPasswordResetEmailHtml, renderBenchWaitlistEmailHtml, renderBenchWaitlistEmailText, renderUnsubscribePageHtml, benchUnsubscribeHeaders, BRAND_THEMES, NEUTRAL_THEME } from './order-emails.js'
+import { sendBrandedOrderConfirmation, sendBrandedPaymentReminder, sendBrandedPasswordResetEmail, sendBrandedBenchWaitlistEmail, sendBrandedGiveawayEntryEmail, describeEmailTransports, resolveBrandTheme, renderPasswordResetEmailHtml, renderBenchWaitlistEmailHtml, renderBenchWaitlistEmailText, renderUnsubscribePageHtml, benchUnsubscribeHeaders, BRAND_THEMES, NEUTRAL_THEME } from './order-emails.js'
 import { createDomainMiddleware } from './domainMiddleware.js'
 
 
@@ -5045,20 +5045,14 @@ app.post(['/api/user-orders', '/api/user-orders/'], orderCreateLimiter, upload.s
 
         if (paymentLink) {
           try {
-            const reminderTheme = brandThemeForReq(req, payload)
-            const trackUrl = reminderTheme ? buildStorefrontUrl(reminderTheme.domain, 'track-order') : null
-            const r = await sendPaymentReminderEmail(customerEmail, {
-              customerName,
-              orderNumber,
-              paymentLink,
-              trackUrl,
-              brandTheme: reminderTheme,
-            })
+            // Same template, style and sender as the order confirmation above.
+            const r = await sendBrandedPaymentReminder({ req, to: customerEmail, payload, orderNumber, customerName, paymentLink })
             console.log('[user-orders] payment link email result', {
               orderNumber,
               ok: !!r?.success,
               messageId: r?.messageId || null,
               error: r?.error || null,
+              skipped: r?.skipped || null,
             })
 
             if (paymentCaptureRequestId && r?.success) {
