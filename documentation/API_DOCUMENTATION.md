@@ -35,6 +35,35 @@ carried through as `req.user`.
 
 ---
 
+## For storefront developers: emails
+
+The backend sends **every** customer email: order confirmation, password reset, payment
+instructions/reminders and status updates. Storefronts must not send their own.
+
+- **Don't send order confirmations from the storefront.** Remove any call to
+  `/api/send-order-confirmation` or `shared-email` (`sendOrderConfirmationEmail`). The
+  backend already sends the confirmation during `POST /api/user-orders`; keeping both
+  sends the customer two emails.
+- **Identify your storefront when calling from a server.** The backend picks the brand
+  (sender, template, links) from the browser's `Origin` header. Calls made from your own
+  server (Next.js API routes, rewrites/proxies, an Express server) may not carry it, and
+  then the email falls back to Alluvi branding. In that case send `storeDomain` with your
+  live domain in the body of `POST /api/user-orders` and `POST /api/auth/forgot-password`:
+
+  ```json
+  { "email": "jane@example.com", "storeDomain": "peptiqlabs.io" }
+  ```
+
+  `brand` (e.g. `"peptiq"`) works too. Calls made directly from the browser don't need it.
+- **New deployment URL?** A storefront on a temporary host (e.g. `*.vercel.app`) is blocked
+  by CORS until the backend team adds the host to `STOREFRONT_CORS_HOSTS` (see below). Emails
+  from such a host are sent as Alluvi, with links to `alluvi.store`, until the storefront
+  moves to its own domain.
+- **Reset link:** the password-reset email links to `https://<your domain>/reset-password?token=…`.
+  Your site must have that page and call `POST /api/auth/reset-password` with the token.
+
+---
+
 ## CORS (browser origins)
 
 Browser requests are allowed only from:
