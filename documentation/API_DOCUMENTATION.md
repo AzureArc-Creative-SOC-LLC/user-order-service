@@ -57,10 +57,61 @@ instructions/reminders and status updates. Storefronts must not send their own.
   `brand` (e.g. `"peptiq"`) works too. Calls made directly from the browser don't need it.
 - **New deployment URL?** A storefront on a temporary host (e.g. `*.vercel.app`) is blocked
   by CORS until the backend team adds the host to `STOREFRONT_CORS_HOSTS` (see below). Such a
-  host isn't a known storefront, so **no emails are sent** for it until the storefront moves
-  to its own domain (or sends `storeDomain`/`brand`, see above).
+  host isn't a known storefront: send the `X-Storefront` header (next section) so orders,
+  sign-ups and emails work there.
 - **Reset link:** the password-reset email links to `https://<your domain>/reset-password?token=…`.
   Your site must have that page and call `POST /api/auth/reset-password` with the token.
+
+---
+
+## For storefront developers: `X-Storefront` header (required for localhost / Vercel)
+
+The backend works out which store a request belongs to (`domain_id`) from the browser's
+`Origin`. On localhost and Vercel that address isn't a known store, so orders and sign-ups
+fail (`500 Request failed`, logged as `null value in column "domain_id"`).
+
+**Send your store's live domain in an `X-Storefront` header on every request.** Set it once
+on your HTTP client, not per call:
+
+```ts
+// axios
+const http = axios.create({
+  baseURL: 'https://www.microservices.tech',
+  headers: { 'X-Storefront': import.meta.env.VITE_STOREFRONT || 'jupyterlabs.net' },
+})
+
+// fetch
+fetch(url, { ...init, headers: { ...init.headers, 'X-Storefront': 'jupyterlabs.net' } })
+```
+
+The value is your store's `domain_name` from the `domains` table: bare domain, no
+`https://`, no `www.`, no path. Ask the backend team if unsure.
+
+| Store | `X-Storefront` |
+|---|---|
+| Jupyter Labs | `jupyterlabs.net` |
+| Liora | `liorahealthcare.com` |
+| Vyra | `vyralabs.co` |
+| Zyra | `zyrahealthcare.com` |
+| Novera | `noverafitness.com` |
+| Lumivex | `lumivexlabs.co` |
+| Vora | `vorahealthcare.com` |
+| Peptiq | `peptiqlabs.io` |
+| Luxen | `luxenlabs.shop` |
+| Peptiva | `peptivalabs.uk` |
+
+Rules the backend applies:
+
+1. **Must be a real store.** The value must be an active row in `domains`; otherwise it is
+   ignored (logged as `ignoring X-Storefront`).
+2. **Live sites ignore it.** On your real domain the store comes from the address, so leaving
+   the header on in production is safe and changes nothing.
+3. **Only from test hosts.** It is read only when the request comes from `localhost`,
+   `127.0.0.1`, or a host in `STOREFRONT_CORS_HOSTS`. A new Vercel URL must be added there
+   by the backend team first (it also needs that for CORS).
+
+Calls from your own server (no `Origin`/`Referer`) can't use the header; for emails keep
+sending `storeDomain` in the body as described above.
 
 ---
 
@@ -86,8 +137,10 @@ Only this service and `tracking-service` read `STOREFRONT_CORS_HOSTS`. Remove a 
 its storefront moves to its real domain.
 
 Requests from an origin that isn't in `domains` (Vercel, localhost, server-to-server) get
-no storefront: `domain_id` is `NULL` and no customer email is sent. `DEFAULT_DOMAIN_NAME`
-can name an existing domain to use instead; it is unset by default.
+no storefront unless they send a valid `X-Storefront` header (see above): `domain_id` is
+`NULL` and no customer email is sent. `DEFAULT_DOMAIN_NAME` can name an existing domain to
+use instead; it is unset by default. `STOREFRONT_CORS_HOSTS` is also the list of test hosts
+allowed to use `X-Storefront`.
 
 
 ---

@@ -1188,6 +1188,8 @@ const domainMiddleware = createDomainMiddleware({
   // Optional storefront for requests whose Origin/Referer isn't in `domains`.
   // Unset by default: such requests get no domain (domain_id NULL) and no email.
   defaultDomainName: env('DEFAULT_DOMAIN_NAME', ''),
+  // Test sites allowed to name their store via the X-Storefront header.
+  testHosts: env('STOREFRONT_CORS_HOSTS', '').split(','),
 })
 app.use(domainMiddleware)
 
