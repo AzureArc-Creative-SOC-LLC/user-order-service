@@ -120,7 +120,7 @@ const BRAND_THEMES = {
     fontBody: "'Space Grotesk', Arial, sans-serif",
   },
   'zyrahealthcare.com': {
-    key: 'zyra', brand: 'Zyra Labs', domain: 'zyrahealthcare.com',
+    key: 'zyra', brand: 'Zyra Healthcare', domain: 'zyrahealthcare.com',
     tagline: 'Unlock Your Ultimate Self.', currency: '$',
     bg: '#ffffff', surface: '#faf8f4', heading: '#14202a', body: '#14202a',
     muted: '#5f6c6c', accent: '#4e493e', accentText: '#ffffff', border: '#e1e9e8',
@@ -137,7 +137,7 @@ const BRAND_THEMES = {
   },
 
   'vyralabs.co': {
-    key: 'vyra', brand: 'Vyra Health', domain: 'vyralabs.co',
+    key: 'vyra', brand: 'Vyra Labs', domain: 'vyralabs.co',
     tagline: 'Fuel the Change.', currency: '$',
     bg: '#ffffff', surface: '#faf8f4', heading: '#14202a', body: '#14202a',
     muted: '#5f6c6c', accent: '#4e493e', accentText: '#ffffff', border: '#e1e9e8',
@@ -153,7 +153,7 @@ const BRAND_THEMES = {
     fontBody: "'Space Grotesk', Arial, sans-serif",
   },
   'noverafitness.com': {
-    key: 'novera', brand: 'Novera Fitness', domain: 'noverafitness.com',
+    key: 'novera', brand: 'Novera', domain: 'noverafitness.com',
     tagline: 'Target the Change.', currency: '$',
     bg: '#ffffff', surface: '#faf8f4', heading: '#14202a', body: '#14202a',
     muted: '#5f6c6c', accent: '#4e493e', accentText: '#ffffff', border: '#e1e9e8',
@@ -246,11 +246,6 @@ function resolveBrandTheme(req, payload = {}) {
   return null
 }
 
-function money(theme, n) {
-  const num = Number(n)
-  return `${theme.currency}${(Number.isFinite(num) ? num : 0).toFixed(2)}`
-}
-
 // Build the { items, subtotal, discount, shipping, total, address } view model
 // from a raw checkout payload.
 function orderViewFromPayload(payload = {}, orderNumber = '', customerName = '') {
@@ -270,8 +265,19 @@ function orderViewFromPayload(payload = {}, orderNumber = '', customerName = '')
   const discount = Number(payload.discountAmount ?? payload.discount ?? 0) || 0
   const total = Number(payload.total)
   const totalSafe = Number.isFinite(total) ? total : Math.max(subtotal - discount, 0)
-  // Shipping is whatever's left once subtotal and discount are accounted for.
-  const shipping = Number((totalSafe - subtotal + discount).toFixed(2))
+  // Shipping: the value the storefront sent, else whatever's left once subtotal
+  // and discount are accounted for.
+  const sentShipping = Number(payload.shipping ?? payload.shippingCost)
+  const shipping = Number.isFinite(sentShipping)
+    ? sentShipping
+    : Number((totalSafe - subtotal + discount).toFixed(2))
+
+  const address = {
+    line: String(payload.address || payload.shippingAddress || '').trim(),
+    city: String(payload.city || payload.shippingCity || '').trim(),
+    postcode: String(payload.postcode || payload.shippingZip || '').trim(),
+    country: String(payload.country || payload.shippingCountry || '').trim(),
+  }
 
   return {
     orderNumber,
@@ -281,125 +287,201 @@ function orderViewFromPayload(payload = {}, orderNumber = '', customerName = '')
     subtotal,
     discount,
     shipping: shipping > 0.009 ? shipping : 0,
+    tax: Number(payload.tax) || 0,
     total: totalSafe,
+    // Orders are stored in GBP (see persistOrderFromCheckout).
+    currency: String(payload.currency || 'GBP').trim().toUpperCase() || 'GBP',
+    createdAt: new Date(),
     promoCode: payload.promoCode || payload.promo_code || null,
-    address: {
-      line: String(payload.address || payload.shippingAddress || '').trim(),
-      city: String(payload.city || payload.shippingCity || '').trim(),
-      postcode: String(payload.postcode || payload.shippingZip || '').trim(),
-      country: String(payload.country || payload.shippingCountry || '').trim(),
-    },
+    address,
+    shippingAddress: [address.line, address.city, address.postcode, address.country].filter(Boolean).join(', '),
   }
 }
 
-function renderOrderEmailHtml(theme, order) {
-  const t = theme
-  const itemRows = order.items.map((it) => `
-    <tr>
-      <td style="padding:14px 0;border-bottom:1px solid ${t.border};font-family:${t.fontBody};font-size:15px;color:${t.body};line-height:1.4;">
-        <span style="display:block;font-weight:600;">${escapeHtml(it.name)}</span>
-        <span style="display:block;color:${t.muted};font-size:13px;margin-top:2px;">Qty ${it.quantity} &times; ${money(t, it.unitPrice)}</span>
-      </td>
-      <td align="right" style="padding:14px 0;border-bottom:1px solid ${t.border};font-family:${t.fontBody};font-size:15px;color:${t.body};white-space:nowrap;vertical-align:top;font-weight:600;">
-        ${money(t, it.lineTotal)}
-      </td>
-    </tr>`).join('')
-
-  const totalsRow = (label, value, opts = {}) => `
-    <tr>
-      <td style="padding:${opts.big ? '12px' : '5px'} 0 ${opts.big ? '0' : '5px'};font-family:${t.fontBody};font-size:${opts.big ? '17px' : '14px'};color:${opts.big ? t.heading : t.muted};${opts.big ? 'font-weight:700;border-top:2px solid ' + t.border + ';' : ''}">${escapeHtml(label)}</td>
-      <td align="right" style="padding:${opts.big ? '12px' : '5px'} 0 ${opts.big ? '0' : '5px'};font-family:${t.fontBody};font-size:${opts.big ? '17px' : '14px'};color:${opts.big ? t.heading : t.body};font-weight:${opts.big ? '700' : '500'};${opts.big ? 'border-top:2px solid ' + t.border + ';' : ''}white-space:nowrap;">${escapeHtml(value)}</td>
-    </tr>`
-
-  const addr = order.address
-  const addressBlock = [addr.line, [addr.city, addr.postcode].filter(Boolean).join(', '), addr.country]
-    .filter(Boolean).map((l) => escapeHtml(l)).join('<br>')
-
-  const discountRow = order.discount > 0
-    ? totalsRow(`Discount${order.promoCode ? ' (' + escapeHtml(order.promoCode) + ')' : ''}`, `-${money(t, order.discount)}`)
-    : ''
-  const shippingRow = totalsRow('Shipping', order.shipping > 0 ? money(t, order.shipping) : 'Free')
-
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="x-apple-disable-message-reformatting"><title>Order ${escapeHtml(order.orderNumber)}</title></head>
-<body style="margin:0;padding:0;background:${t.bg};">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;">Your ${escapeHtml(t.brand)} order ${escapeHtml(order.orderNumber)} is confirmed.</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${t.bg};padding:32px 12px;">
-  <tr><td align="center">
-    <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:600px;max-width:600px;background:${t.surface};border:1px solid ${t.border};border-radius:14px;overflow:hidden;">
-      <!-- Header -->
-      <tr><td style="padding:34px 40px 24px;text-align:center;border-bottom:1px solid ${t.border};">
-        <div style="font-family:${t.fontHeading};font-size:24px;letter-spacing:3px;font-weight:700;color:${t.heading};text-transform:uppercase;">${escapeHtml(t.brand)}</div>
-        <div style="font-family:${t.fontBody};font-size:13px;color:${t.muted};margin-top:8px;">${escapeHtml(t.tagline)}</div>
-      </td></tr>
-      <!-- Confirmation -->
-      <tr><td style="padding:36px 40px 8px;">
-        <div style="display:inline-block;background:${t.accent};color:${t.accentText};font-family:${t.fontBody};font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;padding:7px 14px;border-radius:999px;">Order confirmed</div>
-        <h1 style="font-family:${t.fontHeading};font-size:26px;line-height:1.25;color:${t.heading};margin:18px 0 6px;font-weight:700;">Thank you, ${escapeHtml(order.firstName)}.</h1>
-        <p style="font-family:${t.fontBody};font-size:15px;line-height:1.6;color:${t.muted};margin:0;">We've received your order and it's being prepared. Your order reference is <strong style="color:${t.heading};">${escapeHtml(order.orderNumber)}</strong>.</p>
-      </td></tr>
-      <!-- Items -->
-      <tr><td style="padding:24px 40px 0;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${itemRows}</table>
-      </td></tr>
-      <!-- Totals -->
-      <tr><td style="padding:8px 40px 0;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-          ${totalsRow('Subtotal', money(t, order.subtotal))}
-          ${discountRow}
-          ${shippingRow}
-          ${totalsRow('Total', money(t, order.total), { big: true })}
-        </table>
-      </td></tr>
-      <!-- Shipping + payment -->
-      <tr><td style="padding:28px 40px 0;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-          <td width="50%" valign="top" style="font-family:${t.fontBody};font-size:13px;color:${t.body};line-height:1.6;">
-            <div style="color:${t.muted};text-transform:uppercase;letter-spacing:1px;font-size:11px;font-weight:700;margin-bottom:6px;">Shipping to</div>
-            ${addressBlock || '<span style="color:' + t.muted + ';">—</span>'}
-          </td>
-          <td width="50%" valign="top" style="font-family:${t.fontBody};font-size:13px;color:${t.body};line-height:1.6;">
-            <div style="color:${t.muted};text-transform:uppercase;letter-spacing:1px;font-size:11px;font-weight:700;margin-bottom:6px;">Payment</div>
-            Bank transfer &mdash; we'll email secure payment instructions shortly.
-          </td>
-        </tr></table>
-      </td></tr>
-      <!-- CTA -->
-      <tr><td style="padding:30px 40px 8px;">
-        <a href="https://${escapeHtml(t.domain)}" style="display:block;background:${t.accent};color:${t.accentText};font-family:${t.fontBody};font-size:15px;font-weight:700;text-decoration:none;text-align:center;padding:15px 24px;border-radius:10px;">Visit ${escapeHtml(t.brand)}</a>
-      </td></tr>
-      <!-- Footer -->
-      <tr><td style="padding:26px 40px 34px;text-align:center;">
-        <div style="font-family:${t.fontBody};font-size:12px;color:${t.muted};line-height:1.6;">
-          ${escapeHtml(t.brand)} &middot; <a href="https://${escapeHtml(t.domain)}" style="color:${t.muted};">${escapeHtml(t.domain)}</a><br>
-          For laboratory research use only. Not for human or veterinary consumption.<br>
-          You received this email because an order was placed with this address.
-        </div>
-      </td></tr>
-    </table>
-  </td></tr>
-</table>
-</body></html>`
+// ── Order confirmation: same template as /var/www/shared-email ────────────────
+// Brand name, header colour and support address per storefront, copied from
+// shared-email/brand-config.js so the backend's email looks exactly like the
+// one the storefronts used to send themselves.
+const ORDER_EMAIL_BRANDS = {
+  'zyrahealthcare.com': { name: 'Zyra Healthcare', fromName: 'Zyra Healthcare', primaryColor: '#e5462bf2', supportEmail: 'support@zyrahealthcare.com' },
+  'vyralabs.co': { name: 'Vyra Labs', fromName: 'Vyra Labs', primaryColor: '#f4866e', supportEmail: 'support@vyralabs.co' },
+  'luxenlabs.shop': { name: 'Luxen', fromName: 'Luxen', primaryColor: '#0083c3', supportEmail: 'support@luxenlabs.shop' },
+  'noverafitness.com': { name: 'Novera', fromName: 'Novera', primaryColor: '#1a1a1a', supportEmail: 'support@noverafitness.com' },
+  'lumivexlabs.co': { name: 'Lumivex Labs', fromName: 'Lumivex Labs', primaryColor: '#1d1b18', supportEmail: 'support@lumivexlabs.co' },
+  'peptiqlabs.io': { name: 'Peptiq', fromName: 'Peptiq', primaryColor: '#229ada', supportEmail: 'support@peptiqlabs.io' },
+  'vorahealthcare.com': { name: 'Vora Healthcare', fromName: 'Vora Healthcare', primaryColor: '#043460', supportEmail: 'support@vorahealthcare.com' },
+  'jupyterlabs.net': { name: 'Jupyter Labs', fromName: 'Jupyter Labs', primaryColor: '#0f766e', supportEmail: 'support@jupyterlabs.net' },
+  'liorahealthcare.com': { name: 'Liora healthcare', fromName: 'Liora Healthcare', primaryColor: '#080808', supportEmail: 'support@liorahealthcare.com' },
+  'peptivalabs.uk': { name: 'Peptiva Labs', fromName: 'Peptiva Labs', primaryColor: '#4e493e', supportEmail: 'support@peptivalabs.uk' },
 }
 
+function orderEmailBrand(theme) {
+  const b = ORDER_EMAIL_BRANDS[theme.domain] || {}
+  return {
+    name: b.name || theme.brand,
+    fromName: b.fromName || b.name || theme.brand,
+    primaryColor: b.primaryColor || '#111827',
+    supportEmail: b.supportEmail || `support@${theme.domain}`,
+  }
+}
+
+// Same as shared-email/helpers/format.js formatCurrency / formatDate.
+function formatCurrency(amount, currency = 'USD') {
+  const value = Number(amount) || 0
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(value)
+  } catch {
+    return `${currency} ${value.toFixed(2)}`
+  }
+}
+
+function formatDate(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date)
+  return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+}
+
+// Same markup as shared-email/templates/order-confirmation.html, rendered with
+// the same values shared-email/order-email.js passes in.
+function renderOrderEmailHtml(theme, order) {
+  const brand = orderEmailBrand(theme)
+  const currency = order.currency || 'GBP'
+  const color = brand.primaryColor
+  const brandName = escapeHtml(brand.name)
+  const supportEmail = escapeHtml(brand.supportEmail)
+
+  const itemRows = order.items.map((item) => `
+        <tr>
+          <td style="padding:12px 0;border-bottom:1px solid #e5e7eb;">${escapeHtml(item.name)}</td>
+          <td style="padding:12px 0;border-bottom:1px solid #e5e7eb;text-align:center;">${Number(item.quantity) || 0}</td>
+          <td style="padding:12px 0;border-bottom:1px solid #e5e7eb;text-align:right;">${formatCurrency((Number(item.quantity) || 0) * (Number(item.unitPrice) || 0), currency)}</td>
+        </tr>`).join('')
+
+  const discountRow = order.discount > 0
+    ? `<tr><td style="padding:4px 0;">Discount</td><td align="right" style="padding:4px 0;">-${formatCurrency(order.discount, currency)}</td></tr>`
+    : ''
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Order Confirmation</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f3f4f6;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f3f4f6;padding:24px 0;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;">
+
+          <!-- Header -->
+          <tr>
+            <td style="background-color:${color};padding:24px 32px;text-align:center;">
+              <span style="font-size:22px;font-weight:bold;color:#ffffff;font-family:Arial,Helvetica,sans-serif;">${brandName}</span>
+            </td>
+          </tr>
+
+          <!-- Intro -->
+          <tr>
+            <td style="padding:32px;">
+              <h1 style="margin:0 0 8px;font-size:20px;color:#111827;">Thanks for your order, ${escapeHtml(order.customerName)}!</h1>
+              <p style="margin:0;color:#4b5563;font-size:14px;">
+                Your order <strong>#${escapeHtml(order.orderNumber)}</strong> was placed on ${formatDate(order.createdAt)}. We'll let you know as soon as it ships.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Items -->
+          <tr>
+            <td style="padding:0 32px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:14px;color:#111827;">
+                <thead>
+                  <tr>
+                    <th align="left" style="padding-bottom:8px;border-bottom:2px solid ${color};">Item</th>
+                    <th align="center" style="padding-bottom:8px;border-bottom:2px solid ${color};">Qty</th>
+                    <th align="right" style="padding-bottom:8px;border-bottom:2px solid ${color};">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${itemRows}
+                </tbody>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Totals -->
+          <tr>
+            <td style="padding:24px 32px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;color:#4b5563;">
+                <tr>
+                  <td style="padding:4px 0;">Subtotal</td>
+                  <td align="right" style="padding:4px 0;">${formatCurrency(order.subtotal, currency)}</td>
+                </tr>
+                <tr>
+                  <td style="padding:4px 0;">Shipping</td>
+                  <td align="right" style="padding:4px 0;">${formatCurrency(order.shipping, currency)}</td>
+                </tr>
+                <tr>
+                  <td style="padding:4px 0;">Tax</td>
+                  <td align="right" style="padding:4px 0;">${formatCurrency(order.tax, currency)}</td>
+                </tr>
+                ${discountRow}
+                <tr>
+                  <td style="padding:12px 0 0;font-size:16px;font-weight:bold;color:#111827;border-top:1px solid #e5e7eb;">Total</td>
+                  <td align="right" style="padding:12px 0 0;font-size:16px;font-weight:bold;color:#111827;border-top:1px solid #e5e7eb;">${formatCurrency(order.total, currency)}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Shipping address -->
+          <tr>
+            <td style="padding:0 32px 32px;">
+              <h2 style="font-size:14px;color:#111827;margin:0 0 8px;">Shipping to</h2>
+              <p style="margin:0;color:#4b5563;font-size:14px;line-height:1.5;">${escapeHtml(order.shippingAddress)}</p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:24px 32px;background-color:#f9fafb;text-align:center;">
+              <p style="margin:0 0 4px;color:#6b7280;font-size:12px;">
+                Questions about your order? Contact us at <a href="mailto:${supportEmail}" style="color:${color};">${supportEmail}</a>
+              </p>
+              <p style="margin:0;color:#9ca3af;font-size:12px;">&copy; ${new Date().getFullYear()} ${brandName}. All rights reserved.</p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+`
+}
+
+// Plain-text part with the same content as the HTML above.
 function renderOrderEmailText(theme, order) {
+  const brand = orderEmailBrand(theme)
+  const currency = order.currency || 'GBP'
   const lines = [
-    `${theme.brand} — Order confirmed`,
+    brand.name,
     ``,
-    `Thank you, ${order.firstName}. We've received your order ${order.orderNumber}.`,
+    `Thanks for your order, ${order.customerName}!`,
+    `Your order #${order.orderNumber} was placed on ${formatDate(order.createdAt)}. We'll let you know as soon as it ships.`,
     ``,
-    ...order.items.map((it) => `- ${it.name} x${it.quantity} — ${money(theme, it.lineTotal)}`),
+    ...order.items.map((it) => `- ${it.name} x${it.quantity} — ${formatCurrency((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), currency)}`),
     ``,
-    `Subtotal: ${money(theme, order.subtotal)}`,
-    ...(order.discount > 0 ? [`Discount: -${money(theme, order.discount)}`] : []),
-    `Shipping: ${order.shipping > 0 ? money(theme, order.shipping) : 'Free'}`,
-    `Total: ${money(theme, order.total)}`,
+    `Subtotal: ${formatCurrency(order.subtotal, currency)}`,
+    `Shipping: ${formatCurrency(order.shipping, currency)}`,
+    `Tax: ${formatCurrency(order.tax, currency)}`,
+    ...(order.discount > 0 ? [`Discount: -${formatCurrency(order.discount, currency)}`] : []),
+    `Total: ${formatCurrency(order.total, currency)}`,
     ``,
-    `Payment by bank transfer — we'll email secure instructions shortly.`,
+    `Shipping to: ${order.shippingAddress}`,
     ``,
-    `${theme.brand} · ${theme.domain}`,
-    `For laboratory research use only. Not for human or veterinary consumption.`,
+    `Questions about your order? Contact us at ${brand.supportEmail}`,
+    `© ${new Date().getFullYear()} ${brand.name}. All rights reserved.`,
   ]
   return lines.join('\n')
 }
@@ -414,10 +496,17 @@ export async function sendBrandedOrderConfirmation({ req, to, payload, orderNumb
   if (!to || !String(to).includes('@')) return { skipped: 'no-recipient', brand: theme.key }
 
   const order = orderViewFromPayload(payload || {}, String(orderNumber || '').trim(), customerName)
-  const subject = `Your ${theme.brand} order ${order.orderNumber} is confirmed`
+  // Like shared-email: no confirmation for an order with no items. Returning
+  // `brand` keeps the caller from sending the generic Alluvi email instead.
+  if (!order.items.length) return { skipped: 'no-items', brand: theme.key }
+
+  const brand = orderEmailBrand(theme)
+  const subject = `Your ${brand.name} order #${order.orderNumber} is confirmed`
 
   const result = await sendBrandedEmail({
     theme,
+    // Sender name as in shared-email/brand-config.js (e.g. "Zyra Healthcare").
+    from: { email: `orders@${theme.domain}`, name: brand.fromName },
     to,
     subject,
     html: renderOrderEmailHtml(theme, order),
