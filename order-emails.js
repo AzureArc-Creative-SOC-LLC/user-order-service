@@ -243,6 +243,10 @@ function resolveBrandTheme(req, payload = {}) {
   if (originHost && BRAND_THEMES[originHost]) return BRAND_THEMES[originHost]
   const refHost = bareHost(headers['referer'] || headers['referrer'])
   if (refHost && BRAND_THEMES[refHost]) return BRAND_THEMES[refHost]
+  // Store resolved by domainMiddleware (incl. a validated X-Storefront header
+  // from localhost / Vercel test hosts).
+  const reqDomain = bareHost(req && req.domain)
+  if (reqDomain && BRAND_THEMES[reqDomain]) return BRAND_THEMES[reqDomain]
   return null
 }
 

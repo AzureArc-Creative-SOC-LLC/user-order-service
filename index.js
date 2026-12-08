@@ -5029,7 +5029,7 @@ app.post(['/api/user-orders', '/api/user-orders/'], orderCreateLimiter, upload.s
 
           }
 
-      
+        }
 
 
 
@@ -5090,8 +5090,6 @@ app.post(['/api/user-orders', '/api/user-orders/'], orderCreateLimiter, upload.s
         }
 
       }
-
-    }
 
     } catch (emailErr) {
 
