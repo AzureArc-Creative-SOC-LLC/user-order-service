@@ -5594,7 +5594,7 @@ app.post('/api/auth/forgot-password', forgotIpLimiter, forgotEmailLimiter, async
 
     const user = rows[0]
 
-
+    console.log('[forgot-password] request', { email, userFound: !!user, origin: req.headers.origin || null, brand: brand || null })
 
     // Always return success even if user doesn't exist (security best practice)
 
@@ -5644,8 +5644,12 @@ app.post('/api/auth/forgot-password', forgotIpLimiter, forgotEmailLimiter, async
       // orders@<domain> instead of a shared inbox.
       const branded = await sendBrandedPasswordResetEmail({ req, to: user.email, resetLink, userName: user.name, payload: brandPayload })
 
+      // Log without the bulky theme object so the actual error stays visible in pm2 logs.
+      const { theme: _theme, ...sendResult } = branded || {}
       if (!branded?.success) {
-        console.error('[forgot-password] branded send failed/skipped; no email sent', branded)
+        console.error('[forgot-password] branded send failed/skipped; no email sent', { to: user.email, ...sendResult })
+      } else {
+        console.log('[forgot-password] reset email sent', { to: user.email, ...sendResult })
       }
     }
 
